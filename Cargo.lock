@@ -88,7 +88,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "bitplane-protocol"
 version = "0.1.0"
-source = "git+https://github.com/bp-bitplane/bitplane-protocol?rev=cf41021316bfba940a4715257d5b93521e5bf26e#cf41021316bfba940a4715257d5b93521e5bf26e"
+source = "git+https://github.com/bp-bitplane/bitplane-protocol?rev=fd2adf42366e00880df0aa23b7fe0c34a3988b97#fd2adf42366e00880df0aa23b7fe0c34a3988b97"
 dependencies = [
  "serde",
  "serde_json",
