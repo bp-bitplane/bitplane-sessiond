@@ -4,12 +4,13 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use bitplane_protocol::{Capability, ErrorCode, Frame, Id, Notification, Response, RpcError};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
@@ -406,6 +407,23 @@ impl Registry {
                     .is_some_and(|rest| rest.starts_with('.'))
             })
             .max_by_key(|entry| entry.module.namespace().len())
+    }
+}
+
+pub fn params<T: DeserializeOwned>(params: Option<Value>) -> Result<T, RpcError> {
+    serde_json::from_value(params.unwrap_or(Value::Null))
+        .map_err(|error| RpcError::new(RpcError::INVALID_PARAMS, error.to_string()))
+}
+
+pub fn absolute(path: &str) -> Result<PathBuf, RpcError> {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(RpcError::new(
+            RpcError::INVALID_PARAMS,
+            format!("{} is not an absolute path", path.display()),
+        ))
     }
 }
 
