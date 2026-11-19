@@ -1,15 +1,16 @@
 //! The `plane` module: cc's sidebar model from `bp list`, the planes
 //! directory and its drafts, re-read when the planes directory changes, and
-//! any `bp` request passed through (ADR 0033). Every call is its own `bp`;
+//! any `bp` request passed through (ADR 0033), and the `plane.create` job
+//! kind (ADR 0034). Every call is its own `bp`;
 //! only the model's re-reads are coalesced, so they land in order.
 
 mod bp;
+mod create;
 mod model;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bitplane_protocol::plane::{
     PlaneCreateDraftParams, PlaneDispatchParams, PlaneDispatchResult, PlaneInfo, PlaneListError,
@@ -18,7 +19,6 @@ use bitplane_protocol::plane::{
 use bitplane_protocol::{ErrorCode, RpcError, method};
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -28,7 +28,8 @@ use bp::{Bp, Failure};
 use model::{resolve_planes_dir, validate_plane_id};
 
 use crate::env::EnvMap;
-use crate::module::{Availability, BoxFuture, Call, Events, Module, ModuleContext};
+use crate::job::{Jobs, now_millis};
+use crate::module::{Availability, BoxFuture, Call, Events, Module, ModuleContext, params};
 use crate::watch::DEBOUNCE;
 
 const NAMESPACE: &str = "plane";
@@ -45,6 +46,7 @@ pub struct Plane {
 struct Shared {
     bp: Arc<Bp>,
     events: Events,
+    jobs: Arc<Jobs>,
     /// One permit means "list again"; notifications while a list runs
     /// coalesce into one more run.
     wake: Notify,
@@ -140,6 +142,7 @@ impl Module for Plane {
         let shared = Arc::new(Shared {
             bp,
             events: context.events,
+            jobs: context.jobs,
             wake: Notify::new(),
             state: Mutex::new(State {
                 model: PlanesModel {
@@ -190,8 +193,11 @@ impl Module for Plane {
                     Ok(json!({}))
                 }
                 method::PLANE_PROJECTS => self.projects().await,
-                method::PLANE_CREATE_DRAFT => self.create_draft(params(&call)?).await,
-                method::PLANE_DISPATCH => self.dispatch(params(&call)?).await,
+                method::PLANE_CREATE_DRAFT => self.create_draft(params(call.params.clone())?).await,
+                method::PLANE_DISPATCH => self.dispatch(params(call.params.clone())?).await,
+                method::PLANE_CREATE => {
+                    create::start(self.shared(), &call, params(call.params.clone())?)
+                }
                 _ => Err(RpcError::new(
                     RpcError::METHOD_NOT_FOUND,
                     format!("no method {}", call.method),
@@ -210,17 +216,12 @@ impl Shared {
                 message,
                 envelope: None,
             }),
-            Err(Failure::NotRun(cause)) => Err(PlaneListError {
-                message: format!("bp could not be run: {cause}"),
-                envelope: None,
-            }),
-            Err(Failure::Refused(envelope)) => Err(PlaneListError {
-                message: envelope
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("bp list was refused")
-                    .into(),
-                envelope: Some(envelope),
+            Err(failure) => Err(PlaneListError {
+                message: failure.message(),
+                envelope: match failure {
+                    Failure::Refused(envelope) => Some(envelope),
+                    Failure::NotRun(_) => None,
+                },
             }),
         };
         let planes_dir = self.bp.planes_dir().to_path_buf();
@@ -292,15 +293,4 @@ fn make_draft(planes_dir: &std::path::Path, id: &str) -> Result<(), RpcError> {
         ),
         _ => failed(error, &dir),
     })
-}
-
-fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
-fn params<T: DeserializeOwned>(call: &Call) -> Result<T, RpcError> {
-    serde_json::from_value(call.params.clone().unwrap_or(Value::Null))
-        .map_err(|error| RpcError::new(RpcError::INVALID_PARAMS, error.to_string()))
 }

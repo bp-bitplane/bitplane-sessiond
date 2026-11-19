@@ -437,7 +437,7 @@ impl Subscriber {
 }
 
 /// Sends an event to one connection.
-fn send(frames: &mpsc::UnboundedSender<Frame>, method: &str, params: impl Serialize) {
+pub fn send(frames: &mpsc::UnboundedSender<Frame>, method: &str, params: impl Serialize) {
     let params = serde_json::to_value(params).expect("protocol events serialize");
     let bytes = serde_json::to_vec(&Notification::new(method, Some(params)))
         .expect("protocol events serialize");
