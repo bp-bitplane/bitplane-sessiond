@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 base64 = "0.22"
-bitplane-protocol = { git = "https://github.com/bp-bitplane/bitplane-protocol", rev = "3c495692b092b56b4cf506982a0910260eadb173" }
+bitplane-protocol = { git = "https://github.com/bp-bitplane/bitplane-protocol", rev = "27b604706db04bf42a556c38876b12124d11ff27" }
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 libghostty-vt = "=0.2.2"
