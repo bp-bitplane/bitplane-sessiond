@@ -21,7 +21,7 @@ use crate::module::{Availability, BoxFuture, Call, Connection, Reply, absolute};
 
 pub use notify_debouncer_mini::notify::RecursiveMode;
 
-const DEBOUNCE: Duration = Duration::from_millis(250);
+pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// How often watched targets are checked for having vanished, for the
 /// removals an OS watcher does not report.
