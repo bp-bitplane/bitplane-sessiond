@@ -21,14 +21,13 @@ use bitplane_protocol::session::{
 };
 use bitplane_protocol::{ErrorCode, Frame, Notification, RpcError, method};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::env::{self, EnvMap};
 use crate::module::{
     AgentLink, AgentLinkChanged, Availability, BoxFuture, Bus, Call, Connection, Events, Launch,
-    LaunchError, Launchers, Module, ModuleContext,
+    LaunchError, Launchers, Module, ModuleContext, params,
 };
 
 use self::persist::{Persist, Record};
@@ -956,11 +955,6 @@ fn session_env(
     env.insert("TERM_PROGRAM_VERSION".into(), crate::DAEMON_VERSION.into());
     env.remove("PWD");
     env
-}
-
-fn params<T: DeserializeOwned>(params: Option<Value>) -> Result<T, RpcError> {
-    serde_json::from_value(params.unwrap_or(Value::Null))
-        .map_err(|error| RpcError::new(RpcError::INVALID_PARAMS, error.to_string()))
 }
 
 fn to_value(value: impl Serialize) -> Result<Value, RpcError> {
