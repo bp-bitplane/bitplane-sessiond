@@ -86,9 +86,27 @@ impl TestDaemon {
         if let Some(task) = self.task.take() {
             task.await.unwrap().unwrap();
         }
-        let daemon = Self::serve(self.dirs, self._root, modules, own_uid(), env);
-        daemon.wait_for_socket().await;
-        daemon
+        let mut root = self._root;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut daemon = Self::serve(
+                self.dirs.clone(),
+                root,
+                modules.clone(),
+                own_uid(),
+                env.clone(),
+            );
+            // Another test's child holds a copy of the old pidfile lock
+            // between its fork and exec.
+            match daemon.bound().await {
+                Err(ServeError::AlreadyRunning) if Instant::now() < deadline => {
+                    root = daemon._root;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("restarted daemon failed: {error:?}"),
+                Ok(()) => return daemon,
+            }
+        }
     }
 
     pub async fn stop(&mut self) -> Result<(), ServeError> {
@@ -126,6 +144,21 @@ impl TestDaemon {
         for _ in 0..200 {
             if self.dirs.socket().exists() {
                 return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("daemon did not bind {}", self.dirs.socket().display());
+    }
+
+    /// Bound, or how serving ended before it bound.
+    async fn bound(&mut self) -> Result<(), ServeError> {
+        for _ in 0..200 {
+            if self.dirs.socket().exists() {
+                return Ok(());
+            }
+            if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
+                self.task.take().unwrap().await.unwrap()?;
+                panic!("daemon stopped before binding");
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
