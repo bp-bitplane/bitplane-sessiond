@@ -7,11 +7,15 @@ pub mod env;
 pub mod fs;
 pub mod git;
 pub mod git_cli;
+pub mod job;
 pub mod module;
 pub mod paths;
 pub mod pidfile;
+pub mod plane;
+pub mod probe;
 pub mod server;
 pub mod session;
+pub mod state_file;
 pub mod watch;
 
 pub const DAEMON_NAME: &str = "bitplane-sessiond";

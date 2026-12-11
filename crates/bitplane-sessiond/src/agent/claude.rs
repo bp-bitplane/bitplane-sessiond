@@ -4,18 +4,17 @@
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use bitplane_protocol::agent::{AgentError, AgentState, WaitingReason};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    AgentAdapter, AgentCommand, AgentEvent, Ingested, LiveAgent, StartSource, read_within,
-};
+use super::{AgentAdapter, AgentCommand, AgentEvent, Ingested, LiveAgent, StartSource};
 use crate::env::EnvMap;
 use crate::module::AgentLink;
+use crate::probe;
 
 /// The events whose hooks drive agent state.
 pub const HOOK_EVENTS: &[&str] = &[
@@ -132,7 +131,7 @@ impl AgentAdapter for Claude {
             .env_clear()
             .envs(env.iter().filter(|(key, _)| *key != "CLAUDECODE"))
             .current_dir(env.get("HOME").map_or("/", String::as_str));
-        parse_registry(&output(command, PROBE_TIMEOUT)?)
+        parse_registry(&probe::output(command, PROBE_TIMEOUT)?)
     }
 }
 
@@ -191,31 +190,6 @@ pub fn parse_registry(json: &[u8]) -> Option<Vec<LiveAgent>> {
             })
             .collect(),
     )
-}
-
-/// `command`'s stdout when it succeeds within `timeout`; it is killed otherwise.
-fn output(mut command: Command, timeout: Duration) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + timeout;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let bytes = read_within(child.stdout.take()?, deadline);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return bytes.filter(|_| status.success()),
-            Ok(None) if bytes.is_some() && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
 }
 
 #[cfg(test)]

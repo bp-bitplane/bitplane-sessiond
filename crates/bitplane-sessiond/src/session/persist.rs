@@ -1,7 +1,5 @@
 //! `sessions.json`: what a restored session comes back with (ADR 0027).
 
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -13,10 +11,12 @@ use crate::env::EnvMap;
 use crate::module::AgentLink;
 use crate::paths::Dirs;
 use crate::pidfile;
+use crate::state_file::{Read, StateFile};
 
 /// Bumped on a change an older daemon would misread; it then ignores the file.
 pub const SCHEMA_VERSION: u32 = 1;
 pub const FILE_NAME: &str = "sessions.json";
+const FILE: StateFile<Record> = StateFile::new("sessions", SCHEMA_VERSION);
 /// A crash loses at most this much of the latest changes.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -74,8 +74,8 @@ struct Pending {
 /// are saved in this one.
 pub fn restore(dirs: &Dirs, state_dir: &Path) -> Restored {
     let file = state_dir.join(FILE_NAME);
-    let mut records = match read(&file) {
-        Read::Records(records) => records,
+    let mut records = match FILE.read(&file) {
+        Read::Found(records) => records,
         Read::Missing => Vec::new(),
         Read::Newer(version) => {
             tracing::warn!(file = %file.display(), version, "a newer daemon's sessions; not restoring or saving any");
@@ -97,7 +97,7 @@ pub fn restore(dirs: &Dirs, state_dir: &Path) -> Restored {
             continue;
         };
         let path = other.state.join(super::NAMESPACE).join(FILE_NAME);
-        let Read::Records(mut theirs) = read(&path) else {
+        let Read::Found(mut theirs) = FILE.read(&path) else {
             continue;
         };
         theirs.sort_by_key(|record| record.seq);
@@ -114,7 +114,7 @@ pub fn restore(dirs: &Dirs, state_dir: &Path) -> Restored {
         adopted.push((path, lock));
     }
     if !adopted.is_empty() {
-        if let Err(error) = write(&file, &records) {
+        if let Err(error) = FILE.write(&file, &records) {
             tracing::warn!(%error, "couldn't save adopted sessions; leaving their files");
             return Restored {
                 records,
@@ -197,69 +197,9 @@ impl Persist {
 
     fn write(&self, records: &[Record]) {
         if let Some(file) = &self.file
-            && let Err(error) = write(file, records)
+            && let Err(error) = FILE.write(file, records)
         {
             tracing::warn!(file = %file.display(), %error, "couldn't save sessions");
         }
     }
-}
-
-enum Read {
-    Records(Vec<Record>),
-    Missing,
-    Newer(u32),
-    Invalid(String),
-}
-
-#[derive(Serialize)]
-struct FileOut<'a> {
-    version: u32,
-    sessions: &'a [Record],
-}
-
-#[derive(Deserialize)]
-struct Header {
-    version: u32,
-}
-
-#[derive(Deserialize)]
-struct FileIn {
-    #[serde(default)]
-    sessions: Vec<Record>,
-}
-
-fn read(path: &Path) -> Read {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
-        Err(error) => return Read::Invalid(error.to_string()),
-    };
-    match serde_json::from_slice::<Header>(&bytes) {
-        Ok(Header { version }) if version > SCHEMA_VERSION => return Read::Newer(version),
-        Ok(_) => {}
-        Err(error) => return Read::Invalid(error.to_string()),
-    }
-    match serde_json::from_slice::<FileIn>(&bytes) {
-        Ok(file) => Read::Records(file.sessions),
-        Err(error) => Read::Invalid(error.to_string()),
-    }
-}
-
-/// tmp + fsync + rename, so a crash leaves the old file or the new one.
-fn write(path: &Path, records: &[Record]) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(&FileOut {
-        version: SCHEMA_VERSION,
-        sessions: records,
-    })
-    .expect("records serialize");
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)
 }

@@ -9,7 +9,7 @@ mod poll;
 mod process;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -808,19 +808,6 @@ fn kind_status(kind: &str, resolved: &Result<PathBuf, String>) -> AgentKindStatu
 
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// All of `reader` if it ends by `deadline`; a reader that doesn't keeps
-/// its thread blocked.
-fn read_within(mut reader: impl Read + Send + 'static, deadline: Instant) -> Option<Vec<u8>> {
-    let (done, read) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = done.send(reader.read_to_end(&mut bytes).map(|_| bytes));
-    });
-    read.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?
-        .ok()
 }
 
 /// tmp + rename, owner-only.

@@ -21,7 +21,7 @@ use crate::module::{Availability, BoxFuture, Call, Connection, Reply, absolute};
 
 pub use notify_debouncer_mini::notify::RecursiveMode;
 
-const DEBOUNCE: Duration = Duration::from_millis(250);
+pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// How often watched targets are checked for having vanished, for the
 /// removals an OS watcher does not report.
@@ -437,7 +437,7 @@ impl Subscriber {
 }
 
 /// Sends an event to one connection.
-fn send(frames: &mpsc::UnboundedSender<Frame>, method: &str, params: impl Serialize) {
+pub fn send(frames: &mpsc::UnboundedSender<Frame>, method: &str, params: impl Serialize) {
     let params = serde_json::to_value(params).expect("protocol events serialize");
     let bytes = serde_json::to_vec(&Notification::new(method, Some(params)))
         .expect("protocol events serialize");
