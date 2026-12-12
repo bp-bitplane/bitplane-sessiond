@@ -24,6 +24,11 @@ async fn hello_negotiates_and_describes_the_daemon() {
     assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
     assert_eq!(hello.daemon.name, "bitplane-sessiond");
     assert!(!hello.daemon.version.is_empty());
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(
+        hello.daemon.build,
+        Some(bitplane_sessiond::build::of(&exe).unwrap())
+    );
     let fs = &hello.capabilities[0];
     assert_eq!(
         (fs.module.as_str(), fs.available, fs.reason.as_deref()),
