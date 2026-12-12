@@ -48,6 +48,12 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         PidfileError::Held => ServeError::AlreadyRunning,
         PidfileError::Io(error) => ServeError::Io(error),
     })?;
+    // Before bind: a client may connect as soon as the socket exists, and
+    // the sessions restore right after it.
+    let build = tokio::task::spawn_blocking(crate::build::current)
+        .await
+        .ok()
+        .flatten();
 
     let socket = dirs.socket();
     let bound_here = listener.is_none();
@@ -70,7 +76,6 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         }
     };
 
-    let build = tokio::task::spawn_blocking(crate::build::current);
     // After bind, so a starter's dial succeeds at once while `hello` waits;
     // before the probes, so they see the user's `PATH`.
     let env = match env {
@@ -84,8 +89,6 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         }
     };
 
-    // Before restore starts the sessions, which a slow hash would otherwise race.
-    let build = build.await.ok().flatten();
     let events = broadcast::channel(1024).0;
     let jobs = Jobs::load(&dirs, Events(events.clone()));
     let registry = Registry::start(modules, &dirs, Arc::new(env), Events(events.clone()), jobs)?;
