@@ -48,6 +48,12 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         PidfileError::Held => ServeError::AlreadyRunning,
         PidfileError::Io(error) => ServeError::Io(error),
     })?;
+    // Before bind: a client may connect as soon as the socket exists, and
+    // the sessions restore right after it.
+    let build = tokio::task::spawn_blocking(crate::build::current)
+        .await
+        .ok()
+        .flatten();
 
     let socket = dirs.socket();
     let bound_here = listener.is_none();
@@ -90,6 +96,7 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         name: DAEMON_NAME.into(),
         version: DAEMON_VERSION.into(),
         instance: uuid::Uuid::new_v4().to_string(),
+        build,
     };
     let shared = Arc::new(Shared {
         registry,
