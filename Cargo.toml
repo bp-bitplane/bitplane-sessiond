@@ -14,3 +14,8 @@ repository = "https://github.com/bp-bitplane/bitplane-sessiond"
 [profile.dev.package.libghostty-vt-sys]
 debug = false
 opt-level = 3
+
+# The daemon hashes its own executable at startup; unoptimized, that takes
+# seconds on a debug test binary.
+[profile.dev.package.sha2]
+opt-level = 3
