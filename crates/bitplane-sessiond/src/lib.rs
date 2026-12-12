@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod autostart;
+pub mod build;
 pub mod client;
 pub mod connection;
 pub mod dev;

@@ -30,7 +30,15 @@ case "$target" in
 	dir="$(mktemp -d /tmp/sd-smoke.XXXXXX)"
 	stop() {
 		for pidfile in "$dir"/run/bitplane/sessiond/*/sessiond.pid; do
-			[ -s "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null || true
+			[ -s "$pidfile" ] || continue
+			pid="$(cat "$pidfile")"
+			kill "$pid" 2>/dev/null || continue
+			# SIGTERM persists state for restore; removing $dir meanwhile races it.
+			tries=0
+			while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 100 ]; do
+				sleep 0.1
+				tries=$((tries + 1))
+			done
 		done
 		rm -rf "$dir"
 	}
