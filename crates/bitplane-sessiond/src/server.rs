@@ -70,6 +70,7 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         }
     };
 
+    let build = tokio::task::spawn_blocking(crate::build::current);
     // After bind, so a starter's dial succeeds at once while `hello` waits;
     // before the probes, so they see the user's `PATH`.
     let env = match env {
@@ -83,6 +84,8 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         }
     };
 
+    // Before restore starts the sessions, which a slow hash would otherwise race.
+    let build = build.await.ok().flatten();
     let events = broadcast::channel(1024).0;
     let jobs = Jobs::load(&dirs, Events(events.clone()));
     let registry = Registry::start(modules, &dirs, Arc::new(env), Events(events.clone()), jobs)?;
@@ -90,10 +93,7 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         name: DAEMON_NAME.into(),
         version: DAEMON_VERSION.into(),
         instance: uuid::Uuid::new_v4().to_string(),
-        build: tokio::task::spawn_blocking(crate::build::current)
-            .await
-            .ok()
-            .flatten(),
+        build,
     };
     let shared = Arc::new(Shared {
         registry,
