@@ -683,6 +683,9 @@ async fn without_hooks_the_link_follows_the_registry() {
         (&agent["agentSession"], &agent["tracking"]),
         (&json!("a1"), &json!("poll"))
     );
+    fixture.say(&mut screen, "prompt").await;
+    let agent = fixture.changed_within(Duration::from_secs(5)).await;
+    assert_eq!(agent["state"], json!({ "kind": "busy" }));
 
     let mut fixture = fixture.restart().await;
 
@@ -704,6 +707,8 @@ async fn without_hooks_the_link_follows_the_registry() {
     fixture.say(&mut screen, "regsid a2").await;
     assert_eq!(fixture.removed().await, "a1", "/clear");
     assert_eq!(fixture.changed().await["agentSession"], "a2");
+    fixture.say(&mut screen, "prompt").await;
+    assert_eq!(fixture.changed().await["state"], json!({ "kind": "busy" }));
     fixture.say(&mut screen, "quit").await;
     fixture
         .status_becomes(&id, json!({ "state": "exited", "code": 0 }))
@@ -768,6 +773,7 @@ async fn an_agent_moved_to_bg_exits_even_while_every_agent_is_idle() {
     let (id, mut screen) = fixture.claude_terminal(json!({})).await;
     fixture.say(&mut screen, "start a1 startup").await;
     fixture.changed().await;
+    fixture.say(&mut screen, "stop").await;
 
     fixture.say(&mut screen, "bg").await;
 
@@ -944,12 +950,19 @@ async fn a_resumed_agent_that_never_starts_exits() {
 async fn restore_resumes_the_agent_session_each_session_last_started() {
     let mut fixture = Fixture::start().await;
     let (first, mut screen) = fixture.claude_terminal(json!({})).await;
-    for line in ["start a1 startup", "start a1 compact", "start a2 clear"] {
+    for line in [
+        "start a1 startup",
+        "prompt",
+        "start a1 compact",
+        "start a2 clear",
+        "prompt",
+    ] {
         fixture.say(&mut screen, line).await;
     }
     fixture.say(&mut screen, "sessionend other").await;
     let (second, mut screen) = fixture.claude_terminal(json!({})).await;
     fixture.say(&mut screen, "start b1 startup").await;
+    fixture.say(&mut screen, "stop").await;
 
     let mut fixture = fixture.restart().await;
 
@@ -978,6 +991,8 @@ async fn claude_exiting_keeps_the_link_for_a_restart() {
     let mut fixture = Fixture::start().await;
     let (id, mut screen) = fixture.claude_terminal(json!({})).await;
     fixture.say(&mut screen, "start a1 startup").await;
+    fixture.changed().await;
+    fixture.say(&mut screen, "prompt").await;
     fixture.changed().await;
     fixture.say(&mut screen, "end prompt_input_exit").await;
     assert_eq!(
@@ -1011,6 +1026,7 @@ async fn an_exited_claude_terminal_comes_back_exited_with_its_link() {
     let mut fixture = Fixture::start().await;
     let (id, mut screen) = fixture.claude_terminal(json!({})).await;
     fixture.say(&mut screen, "start a1 startup").await;
+    fixture.say(&mut screen, "stop").await;
     fixture.say(&mut screen, "end prompt_input_exit").await;
     fixture
         .status_becomes(&id, json!({ "state": "exited", "code": 0 }))
@@ -1053,6 +1069,7 @@ async fn without_claude_at_restore_the_session_fails_to_spawn_and_keeps_the_link
     let (id, mut screen) = fixture.claude_terminal(json!({})).await;
     fixture.say(&mut screen, "start a1 startup").await;
     let mut agent = fixture.changed().await;
+    fixture.say(&mut screen, "stop").await;
     agent["state"] = json!({ "kind": "exited" });
     let later = fixture.home.path().join("later");
     std::fs::create_dir(&later).unwrap();
@@ -1210,6 +1227,84 @@ async fn a_missing_cwd_fails_to_spawn_and_keeps_the_link() {
 }
 
 #[tokio::test]
+async fn an_unused_claude_terminal_restarts_as_a_fresh_claude() {
+    let mut fixture = Fixture::start().await;
+    std::fs::write(fixture.log.join("resume-fails"), "0").unwrap();
+    let (id, mut screen) = fixture.claude_terminal(json!({})).await;
+    fixture.say(&mut screen, "start a1 startup").await;
+    fixture.changed().await;
+    fixture.say(&mut screen, "quit").await;
+    fixture
+        .status_becomes(&id, json!({ "state": "exited", "code": 0 }))
+        .await;
+    drop(screen);
+
+    fixture
+        .client
+        .call("session.restart", Some(json!({ "session": id })))
+        .await
+        .unwrap();
+
+    wait_until(|| fixture.calls().matches("--settings").count() == 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        fixture.session_info(&id).await["status"],
+        json!({ "state": "running" })
+    );
+    assert!(!fixture.calls().contains("--resume"), "{}", fixture.calls());
+}
+
+#[tokio::test]
+async fn a_clear_moves_the_link_only_once_the_new_agent_session_is_used() {
+    let mut fixture = Fixture::start().await;
+    let (_id, mut screen) = fixture.claude_terminal(json!({})).await;
+    for line in ["start a1 startup", "prompt", "stop", "start a2 clear"] {
+        fixture.say(&mut screen, line).await;
+    }
+
+    let fixture = fixture.restart().await;
+
+    wait_until(|| fixture.calls().contains("--resume a1")).await;
+}
+
+#[tokio::test]
+async fn without_hooks_an_unused_claude_terminal_is_restored_fresh() {
+    let mut fixture = Fixture::start().await;
+    std::fs::write(fixture.log.join("resume-fails"), "0").unwrap();
+    let no_hooks = json!({ "FAKE_NO_HOOKS": "1" });
+    let (id, mut screen) = fixture.claude_terminal_with(json!({}), no_hooks).await;
+    fixture.say(&mut screen, "start a1 startup").await;
+    let agent = fixture.changed_within(Duration::from_secs(5)).await;
+    assert_eq!(agent["tracking"], json!("poll"));
+
+    let mut fixture = fixture.restart().await;
+
+    let mut screen = Screen::attach(&mut fixture.client, &id).await;
+    screen
+        .wait_for(&mut fixture.client, "fake-claude ready-")
+        .await;
+    fixture
+        .status_becomes(&id, json!({ "state": "running" }))
+        .await;
+    assert!(!fixture.calls().contains("--resume"), "{}", fixture.calls());
+}
+
+#[tokio::test]
+async fn an_unused_claude_terminal_comes_back_fresh_after_a_shutdown() {
+    an_unused_terminal_comes_back_fresh(Stop::ShutdownWithRestore).await;
+}
+
+#[tokio::test]
+async fn an_unused_claude_terminal_comes_back_fresh_after_a_sigterm() {
+    an_unused_terminal_comes_back_fresh(Stop::Sigterm).await;
+}
+
+#[tokio::test]
+async fn an_unused_claude_terminal_comes_back_fresh_after_a_sigkill() {
+    an_unused_terminal_comes_back_fresh(Stop::Sigkill).await;
+}
+
+#[tokio::test]
 async fn shutdown_with_claude_running_keeps_the_link() {
     the_link_survives(Stop::ShutdownWithRestore).await;
 }
@@ -1273,6 +1368,42 @@ async fn an_exit_before_a_sigkill_comes_back_exited() {
 
 /// The regression behind cc#43: every way the daemon stops, with the agent
 /// still running in its Claude terminal, resumes it in the next instance.
+async fn an_unused_terminal_comes_back_fresh(stop: Stop) {
+    let host = Host::new();
+    let env = fake_claude_env(host.home.path());
+    let log = host.home.path().join("log");
+    std::fs::write(log.join("resume-fails"), "0").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut first = host.serve_with(&env);
+    let mut client = first.connect().await;
+    client.hello("test").await.unwrap();
+    let session = open(
+        &client,
+        json!({ "root": root.path(), "agent": { "kind": "claude" } }),
+    )
+    .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let mut screen = Screen::attach(&mut client, &id).await;
+    screen.wait_for(&mut client, "fake-claude ready-").await;
+    screen.type_text(&client, "start a1 startup #1\r");
+    screen.wait_for(&mut client, "done-1").await;
+    next_event(&mut client, "agent.changed").await;
+
+    first.stop(&client, stop).await;
+    drop(client);
+
+    let mut second = host.serve_with(&env);
+    let mut client = second.connect().await;
+    client.hello("test").await.unwrap();
+    let mut screen = Screen::attach(&mut client, &id).await;
+    screen.wait_for(&mut client, "fake-claude ready-").await;
+    let status = client.call("session.list", None).await.unwrap()["sessions"][0]["status"].clone();
+    assert_eq!(status, json!({ "state": "running" }), "after {stop:?}");
+    let calls = std::fs::read_to_string(log.join("calls")).unwrap();
+    assert!(!calls.contains("--resume"), "after {stop:?}: {calls}");
+    second.stop(&client, Stop::Sigterm).await;
+}
+
 async fn the_link_survives(stop: Stop) {
     let host = Host::new();
     let env = fake_claude_env(host.home.path());
@@ -1291,6 +1422,8 @@ async fn the_link_survives(stop: Stop) {
     screen.wait_for(&mut client, "fake-claude ready-").await;
     screen.type_text(&client, "start a1 startup #1\r");
     screen.wait_for(&mut client, "done-1").await;
+    screen.type_text(&client, "stop #2\r");
+    screen.wait_for(&mut client, "done-2").await;
     let agent = next_event(&mut client, "agent.changed").await["agent"].clone();
     assert_eq!(agent["agentSession"], "a1");
 

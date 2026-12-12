@@ -163,6 +163,9 @@ struct Terminal {
     current: Option<AgentSessionId>,
     /// Its agent link, once this module set it (ADR 0031).
     link: Option<AgentLink>,
+    /// The link its current agent session takes once it has a conversation:
+    /// Claude Code writes none before the first prompt, so it can't be resumed.
+    pending: Option<AgentLink>,
     /// Its PTY child and foreground, as last published.
     processes: Processes,
     /// When it was last launched, until its PTY child is seen or a
@@ -509,6 +512,7 @@ impl Shared {
     /// Sets the session's agent link and has the sessions saved.
     fn link(&self, state: &mut State, session: &str, link: AgentLink) {
         let terminal = state.terminals.entry(session.to_string()).or_default();
+        terminal.pending = None;
         if terminal.link.as_ref() == Some(&link) {
             return;
         }
@@ -516,6 +520,26 @@ impl Shared {
         self.bus.publish(AgentLinkChanged {
             session: session.to_string(),
         });
+    }
+
+    /// Makes `link` the session's agent link once its agent session is used;
+    /// until then the previous link stands.
+    fn link_once_used(&self, state: &mut State, session: &str, link: AgentLink) {
+        let terminal = state.terminals.entry(session.to_string()).or_default();
+        terminal.pending = (terminal.link.as_ref() != Some(&link)).then_some(link);
+    }
+
+    /// `agent_session` ran a turn in `session`, so it has a conversation.
+    fn used(&self, state: &mut State, session: &str, agent_session: &str) {
+        let Some(link) = state
+            .terminals
+            .get(session)
+            .and_then(|terminal| terminal.pending.clone())
+            .filter(|link| link.agent_session == agent_session)
+        else {
+            return;
+        };
+        self.link(state, session, link);
     }
 
     /// A hook that presents its session's token; any other is dropped.
@@ -563,14 +587,19 @@ impl Shared {
                     terminal.candidate = None;
                 }
                 self.start_agent(&mut state, agent, None);
-                if source != StartSource::Compact {
-                    self.link(&mut state, session, link);
+                match source {
+                    StartSource::Compact => {}
+                    StartSource::Resume => self.link(&mut state, session, link),
+                    _ => self.link_once_used(&mut state, session, link),
                 }
             }
-            AgentEvent::Busy => self.update(&mut state, session, &agent_session, |agent| {
-                agent.state = AgentState::Busy;
-                agent.last_error = None;
-            }),
+            AgentEvent::Busy => {
+                self.update(&mut state, session, &agent_session, |agent| {
+                    agent.state = AgentState::Busy;
+                    agent.last_error = None;
+                });
+                self.used(&mut state, session, &agent_session);
+            }
             AgentEvent::Waiting { reason } => {
                 self.update(&mut state, session, &agent_session, |agent| {
                     agent.state = AgentState::Waiting { reason }
@@ -582,7 +611,8 @@ impl Shared {
                     if error.is_some() {
                         agent.last_error = error;
                     }
-                })
+                });
+                self.used(&mut state, session, &agent_session);
             }
             AgentEvent::Ended => self.update(&mut state, session, &agent_session, |agent| {
                 agent.state = AgentState::Exited
