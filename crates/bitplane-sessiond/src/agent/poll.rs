@@ -114,6 +114,7 @@ impl Shared {
         let state = &mut *state;
         let none = Vec::new();
         let mut restarted = Vec::new();
+        let mut used = Vec::new();
         for tracked in state.agents.iter_mut() {
             let Some(session) = tracked.agent.session.clone() else {
                 continue;
@@ -176,9 +177,15 @@ impl Shared {
                     agent.state = registry;
                 }
             });
+            if tracked.agent.tracking == Tracking::Poll && in_turn(&tracked.agent.state) {
+                used.push((session, id));
+            }
         }
         for (session, entry) in restarted {
             self.adopt(state, session, &entry);
+        }
+        for (session, id) in used {
+            self.used(state, &session, &id);
         }
         self.check_candidates(state, live, joined, snapshot);
     }
@@ -224,7 +231,7 @@ impl Shared {
 
     /// `entry` becomes its session's agent, tracked by the registry alone.
     /// With no `SessionStart` to follow, the link follows the registry's id
-    /// (ADR 0031).
+    /// once it is seen in a turn (ADR 0031).
     fn adopt(&self, state: &mut State, session: SessionId, entry: &LiveAgent) {
         let Some(agent_session) = entry.agent_session.clone() else {
             return;
@@ -240,15 +247,23 @@ impl Shared {
             name: entry.name.clone(),
             ..self.new_agent(
                 &session,
-                agent_session,
+                agent_session.clone(),
                 entry.cwd.clone(),
                 entry.state.clone().unwrap_or(AgentState::Idle),
                 Tracking::Poll,
             )
         };
+        let turn = in_turn(&agent.state);
         self.start_agent(state, agent, Some(entry.pid));
-        self.link(state, &session, link);
+        self.link_once_used(state, &session, link);
+        if turn {
+            self.used(state, &session, &agent_session);
+        }
     }
+}
+
+fn in_turn(state: &AgentState) -> bool {
+    matches!(state, AgentState::Busy | AgentState::Waiting { .. })
 }
 
 /// Interactive entries to the agent terminal whose PTY child they run under.
