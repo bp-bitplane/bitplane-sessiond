@@ -63,6 +63,7 @@ impl TestDaemon {
             peer_uid: own_uid(),
             modules: vec![],
             env: Some(EnvMap::new()),
+            settings: self._root.path().join("settings.toml"),
         };
         serve(config, std::future::pending()).await
     }
@@ -128,6 +129,7 @@ impl TestDaemon {
             peer_uid,
             modules,
             env: Some(env),
+            settings: root.path().join("settings.toml"),
         };
         let task = tokio::spawn(serve(config, async move {
             let _ = stopped.await;

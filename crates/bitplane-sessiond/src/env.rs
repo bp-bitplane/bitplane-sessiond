@@ -13,9 +13,6 @@ use tokio::process::Command;
 
 pub type EnvMap = BTreeMap<String, String>;
 
-/// How long the shell may take to print its environment.
-pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
-
 const MARKER: &str = "__BITPLANE_SESSIOND_ENV_7f3a__";
 
 /// The process's own environment.
@@ -25,19 +22,15 @@ pub fn original() -> EnvMap {
         .collect()
 }
 
-/// The login + interactive shell environment, merged over `base`.
-///
-/// On error or timeout it falls back to `base` and says why.
-pub async fn capture(base: &EnvMap, timeout: Duration) -> (EnvMap, Option<String>) {
-    let shell = resolve_shell(base.get("SHELL").map(String::as_str));
-    match run_capture(&shell, base, timeout).await {
-        Ok(captured) => {
-            let mut vars = base.clone();
-            vars.extend(captured);
-            (vars, None)
-        }
-        Err(error) => (base.clone(), Some(format!("{}: {error}", shell.display()))),
-    }
+/// `shell`'s login + interactive environment, merged over `base`, or why
+/// there is none.
+pub async fn capture(shell: &Path, base: &EnvMap, timeout: Duration) -> Result<EnvMap, String> {
+    let captured = run_capture(shell, base, timeout)
+        .await
+        .map_err(|error| format!("{}: {error}", shell.display()))?;
+    let mut vars = base.clone();
+    vars.extend(captured);
+    Ok(vars)
 }
 
 /// `$SHELL`, then the account database's login shell, then `/bin/sh`.
@@ -89,6 +82,22 @@ async fn run_capture(shell: &Path, base: &EnvMap, timeout: Duration) -> Result<E
     parse_env_output(&output.stdout).ok_or_else(|| "no environment in shell output".into())
 }
 
+/// The account database's home directory, else `/`.
+pub fn home_from_passwd() -> PathBuf {
+    // SAFETY: as in `login_shell_from_passwd`.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_dir.is_null() {
+            return PathBuf::from("/");
+        }
+        CStr::from_ptr((*entry).pw_dir)
+            .to_str()
+            .ok()
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| PathBuf::from("/"), PathBuf::from)
+    }
+}
+
 fn login_shell_from_passwd() -> Option<PathBuf> {
     // SAFETY: getpwuid returns a pointer into static storage or null; the
     // shell string is copied out before anything else can call it.
@@ -107,6 +116,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
     fn parses_env_between_markers_ignoring_banners() {
@@ -152,24 +163,20 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut base = original();
-        base.insert("SHELL".into(), shell.display().to_string());
         base.insert("FROM_BASE".into(), "kept".into());
 
-        let (vars, warning) = capture(&base, CAPTURE_TIMEOUT).await;
+        let vars = capture(&shell, &base, TIMEOUT).await.unwrap();
 
-        assert_eq!(warning, None);
         assert_eq!(vars["FROM_PROFILE"], "yes");
         assert_eq!(vars["FROM_BASE"], "kept");
     }
 
     #[tokio::test]
-    async fn falls_back_with_a_warning_when_the_shell_is_missing() {
-        let mut base = EnvMap::new();
-        base.insert("SHELL".into(), "/nonexistent/shell".into());
+    async fn a_missing_shell_says_which_one() {
+        let error = capture(Path::new("/nonexistent/shell"), &EnvMap::new(), TIMEOUT)
+            .await
+            .unwrap_err();
 
-        let (vars, warning) = capture(&base, CAPTURE_TIMEOUT).await;
-
-        assert!(warning.is_some());
-        assert_eq!(vars, base);
+        assert!(error.starts_with("/nonexistent/shell: "), "{error}");
     }
 }

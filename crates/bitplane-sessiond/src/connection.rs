@@ -15,11 +15,13 @@ use tokio::net::UnixStream;
 use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::module::{Call, Connection, Registry, Reply};
+use crate::settings::{self, HostSettings};
 
 pub struct Shared {
     pub registry: Registry,
     pub daemon: DaemonInfo,
     pub events: broadcast::Sender<Notification>,
+    pub settings: Arc<HostSettings>,
     /// Set after `daemon.shutdown` is answered; the daemon then exits.
     pub stop: Notify,
 }
@@ -65,7 +67,14 @@ pub async fn serve_connection(stream: UnixStream, id: u64, shared: Arc<Shared>) 
                     }
                 },
                 (Frame::Json(bytes), true) => {
-                    if handle_message(&bytes, &connection, &shared) == Handled::Shutdown {
+                    if let Handled::Shutdown { id, restore } =
+                        handle_message(&bytes, &connection, &shared)
+                    {
+                        tracing::info!(restore, "shutting down on request");
+                        shared.registry.shutdown(restore);
+                        if let Some(id) = id {
+                            send(&connection, &Response::ok(id, json!({})));
+                        }
                         stopping = true;
                         break 'read;
                     }
@@ -97,11 +106,14 @@ pub async fn serve_connection(stream: UnixStream, id: u64, shared: Arc<Shared>) 
     }
 }
 
-#[derive(PartialEq)]
 enum Handled {
     Dispatched,
-    /// `daemon.shutdown` was answered; the connection closes and the daemon exits.
-    Shutdown,
+    /// `daemon.shutdown`: the connection answers it, then closes, and the
+    /// daemon exits.
+    Shutdown {
+        id: Option<Id>,
+        restore: bool,
+    },
 }
 
 /// The reply to the connection's first message: `Ok` opens the connection,
@@ -136,6 +148,7 @@ fn hello(bytes: &[u8], shared: &Shared) -> Result<(Response, JobClient), Respons
         protocol_version: version,
         daemon: shared.daemon.clone(),
         capabilities: shared.registry.capabilities(),
+        settings: shared.settings.summary(),
     };
     let client = JobClient {
         name: params.client.name,
@@ -181,12 +194,7 @@ fn handle_message(bytes: &[u8], connection: &Connection, shared: &Arc<Shared>) -
                 return Handled::Dispatched;
             }
         };
-        tracing::info!(restore, "shutting down on request");
-        shared.registry.shutdown(restore);
-        if let Some(id) = id {
-            send(connection, &Response::ok(id, json!({})));
-        }
-        return Handled::Shutdown;
+        return Handled::Shutdown { id, restore };
     }
     let reply = Reply::new(id, connection.frames.clone());
     let call = Call {
@@ -195,6 +203,19 @@ fn handle_message(bytes: &[u8], connection: &Connection, shared: &Arc<Shared>) -
         connection: connection.clone(),
         reply: reply.clone(),
     };
+    if let Some(method) = settings::Method::parse(&call.method) {
+        let settings = shared.settings.clone();
+        tokio::spawn(async move {
+            let params = call.params;
+            let outcome = tokio::task::spawn_blocking(move || settings.handle(method, params))
+                .await
+                .unwrap_or_else(|error| {
+                    Err(RpcError::new(RpcError::INTERNAL_ERROR, error.to_string()))
+                });
+            reply.send(outcome);
+        });
+        return Handled::Dispatched;
+    }
     if call.method.starts_with("job.") {
         reply.send(shared.registry.jobs().handle(&call));
         return Handled::Dispatched;

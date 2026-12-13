@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,6 +14,7 @@ use crate::job::Jobs;
 use crate::module::{Events, Module, Registry};
 use crate::paths::Dirs;
 use crate::pidfile::{Pidfile, PidfileError};
+use crate::settings::HostSettings;
 use crate::{DAEMON_NAME, DAEMON_VERSION};
 
 pub struct Config {
@@ -23,8 +24,11 @@ pub struct Config {
     /// Connections from any other uid are closed unread (ADR 0022).
     pub peer_uid: u32,
     pub modules: Vec<Arc<dyn Module>>,
-    /// `None` captures the login-shell environment at startup.
+    /// `None` captures the login-shell environment at startup, from the
+    /// daemon's own; a given env stands in for both.
     pub env: Option<EnvMap>,
+    /// The host's settings file (`settings::locate`).
+    pub settings: PathBuf,
 }
 
 #[derive(Debug)]
@@ -41,6 +45,7 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         peer_uid,
         modules,
         env,
+        settings,
     } = config;
     create_private_dir(&dirs.runtime)?;
     create_private_dir(&dirs.state)?;
@@ -78,20 +83,19 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
 
     // After bind, so a starter's dial succeeds at once while `hello` waits;
     // before the probes, so they see the user's `PATH`.
-    let env = match env {
-        Some(env) => env,
-        None => {
-            let (env, warning) = env::capture(&env::original(), env::CAPTURE_TIMEOUT).await;
-            if let Some(warning) = warning {
-                tracing::warn!(%warning, "using the daemon's own environment, not the login shell's");
-            }
-            env
-        }
-    };
+    let own = env.clone().unwrap_or_else(env::original);
+    let settings = Arc::new(HostSettings::start(settings, own, env).await);
 
     let events = broadcast::channel(1024).0;
     let jobs = Jobs::load(&dirs, Events(events.clone()));
-    let registry = Registry::start(modules, &dirs, Arc::new(env), Events(events.clone()), jobs)?;
+    let registry = Registry::start(
+        modules,
+        &dirs,
+        settings.env(),
+        settings.claude(),
+        Events(events.clone()),
+        jobs,
+    )?;
     let daemon = DaemonInfo {
         name: DAEMON_NAME.into(),
         version: DAEMON_VERSION.into(),
@@ -102,6 +106,7 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         registry,
         daemon,
         events,
+        settings,
         stop: Notify::new(),
     });
     tracing::info!(socket = %socket.display(), instance = %shared.daemon.instance, "listening");

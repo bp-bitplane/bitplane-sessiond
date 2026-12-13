@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-09
+amended: 2026-12-13
 ---
 
 # Claude terminals launch `claude` with per-session `--settings`
@@ -10,6 +11,8 @@ The `agent` module (ADR 0023), through its `claude` kind, tracks Claude Code age
 **An agent terminal runs its agent, here `claude`, as the PTY child, with no shell.** `session.open { …, agent?: { kind, resume? } }` opens one; without `agent` the session is a regular terminal running the login shell, and gets no agent env, no token and no `PATH` change. `Session.agent?: { kind }` tells the two apart. The PTY child exiting is `claude` exiting, so the session becomes `exited { code }`. A `claude` the user starts by hand in a regular terminal is not tracked: no state, no link, no restore.
 
 **Launch.** The daemon runs `claude --settings <per-session hooks file> [--resume <id>]` with the captured login-shell env (ADR 0022) plus `BITPLANE_SESSION_ID` and the session's hook token. The binary is resolved on that captured `PATH` on every launch and every `agent.list`, never on a session's own `env`, so installing or removing `claude` shows up without a daemon restart, and one session's `PATH` cannot change the kind's availability for everyone. Every launch failure, an unknown kind or a missing binary, is `spawnFailed { error }`: the session is still created and persisted, and `session.restart` launches it once the cause is fixed. `claude` starts in the first of: the `cwd` given to `session.open`, the cwd of an agent session the daemon knows (on resume), the session root; a given `cwd` wins even over a known one and may lie outside the root. The link records the cwd used, and later launches start there. A cwd that is not a directory is a launch failure like any other, with the link kept, since `claude --resume` continues a conversation from any directory and would otherwise silently work in the wrong place. M1 passes no other arguments; users switch model and mode with in-session commands. `--settings` sits above the user, project and local settings files, and Claude Code merges hook lists across those levels, so the user's own hooks keep running. Nothing is installed globally: `~/.claude/settings.json` is never written.
+
+**Amended (M1.1).** With the host's settings file (`docs/settings.md`), `claude` launches with the capture < `[env]` < `[agent.claude.env]` < `session.open.env` < the daemon's own variables. The binary is `[agent.claude] command` when set and valid, else the first `claude` on the capture + `[env]` + `[agent.claude.env]`; still never on `session.open.env`.
 
 **The adapter interface.** The module talks to Claude Code only through one internal trait, so a second agent kind is a second adapter, not a fork of the module:
 

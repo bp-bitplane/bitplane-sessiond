@@ -2,7 +2,6 @@
 //! <per-session hooks file>` (ADR 0029), and what those hooks mean (ADR 0030).
 
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -123,9 +122,8 @@ impl AgentAdapter for Claude {
         })
     }
 
-    fn probe(&self, env: &EnvMap) -> Option<Vec<LiveAgent>> {
-        let claude = self.resolve(env).ok()?;
-        let mut command = Command::new(claude);
+    fn probe(&self, binary: &Path, env: &EnvMap) -> Option<Vec<LiveAgent>> {
+        let mut command = Command::new(binary);
         command
             .args(["agents", "--json"])
             .env_clear()
@@ -140,10 +138,7 @@ pub fn find(path: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("claude"))
-        .find(|candidate| {
-            std::fs::metadata(candidate)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+        .find(|candidate| crate::config_file::executable(candidate).is_ok())
 }
 
 /// `claude agents --json`: every Claude Code on the host. `pid` and `status`

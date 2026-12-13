@@ -1,9 +1,7 @@
 //! A versioned list in the state dir, `{ "version": N, "<key>": [...] }`,
 //! shared by the files that survive a restart.
 
-use std::io::Write;
 use std::marker::PhantomData;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -55,7 +53,6 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         }
     }
 
-    /// tmp + fsync + rename, so a crash leaves the old file or the new one.
     pub fn write(&self, path: &Path, items: &[T]) -> std::io::Result<()> {
         let mut file = Map::new();
         file.insert("version".into(), self.version.into());
@@ -64,15 +61,6 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
             serde_json::to_value(items).expect("state serializes"),
         );
         let bytes = serde_json::to_vec_pretty(&file).expect("state serializes");
-        let tmp = path.with_extension("json.tmp");
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        out.write_all(&bytes)?;
-        out.sync_all()?;
-        std::fs::rename(&tmp, path)
+        crate::config_file::write_atomically(path, &bytes, 0o600)
     }
 }

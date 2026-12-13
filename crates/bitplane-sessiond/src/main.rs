@@ -133,6 +133,7 @@ async fn serve_daemon(
             Plane::module(),
         ],
         env: None,
+        settings: bitplane_sessiond::settings::locate(&bitplane_sessiond::env::original()),
     };
     serve(config, shutdown_signal()).await?;
     Ok(())

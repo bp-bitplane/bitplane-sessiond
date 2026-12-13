@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-10-23
-amended: 2026-11-23
+amended: 2026-12-13
 ---
 
 # Built-in modules behind one in-process `Module` trait
@@ -18,6 +18,8 @@ Every module implements one `Module` trait:
 A module declares its dependencies, and the root resolves them at startup into narrow **typed handles**. A module whose dependency is unavailable is unavailable too. Change notifications between modules travel on the root's **internal bus**, never as direct calls; a typed handle is called directly only for what a module must answer before another can act, such as the agent questions below. Each module persists its own state under `<state>/<namespace>/`, inside the instance's state directory (ADR 0022).
 
 Availability is decided at startup and never re-probed: no `bp` or no `git` makes its module unavailable. Agent kinds are the exception below. `hello` lists every module in `capabilities` with a `reason` that names the fix ("bp not found on PATH; install it and restart the daemon"), and a call into an unavailable module returns `MODULE_UNAVAILABLE`.
+
+Amended (M1.1): modules probe and run with the capture + `[env]` from the host's settings; the `claude` kind re-resolves on that plus `[agent.claude.env]`, or comes from `[agent.claude] command`. "Restarting the daemon is the remedy, and offering it is a client concern" below is now met by cc's Restart daemon.
 
 No module depends on planes. sessions, fs and git work on paths, and a session's `plane` is an opaque id that sessions stores and returns. The only dependency between modules is agent → sessions. Other modules contribute **job kinds** to the root's jobs, such as planes' `plane.create`.
 
