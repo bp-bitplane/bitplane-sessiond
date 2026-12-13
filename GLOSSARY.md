@@ -43,12 +43,16 @@ The long-lived `bitplane-sessiond` of a host; it owns that host's sessions and j
 _Avoid_: Host agent, server, per-user daemon, sessiond (when meaning the running process)
 
 **Daemon instance**:
-One running `bitplane-sessiond` process of one protocol version; after an update the old instance hands its sessions over to the new one and exits.
+One running `bitplane-sessiond` process of one version; after an update the old instance hands its sessions over to the new one and exits.
 _Avoid_: Daemon (when meaning one version's process), versioned daemon
 
 **Daemon restart**:
 Stopping the session daemon on request so a new daemon instance starts and restores every session; it is how saved settings and newly installed tools take effect.
 _Avoid_: Restart (alone; that is restarting an exited session), reload
+
+**Daemon update**:
+A daemon restart that starts a newer daemon version, which takes over the old instance's sessions; it happens only when the user asks for it.
+_Avoid_: Upgrade, auto-update
 
 **Module**:
 A part of the daemon that owns one namespace of protocol methods and events, such as `session` or `agent`; a host may lack one, and the client is told at hello. The root module owns the methods with no namespace.
@@ -239,7 +243,7 @@ A tab showing one file of a plane, as a diff or its plain contents; it exists on
 _Avoid_: Editor, diff tab, file view
 
 **Gone plane**:
-A plane that disappeared or was renamed while it still has open sessions; its sessions keep running.
+A plane or draft plane that disappeared or was renamed after it was seen, until its plane id comes back; its open sessions keep running, and cc shows it only while it has some.
 _Avoid_: Dead plane, orphan
 
 **Draft plane**:
