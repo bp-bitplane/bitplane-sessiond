@@ -3,9 +3,9 @@ status: accepted
 date: 2026-10-18
 ---
 
-# One daemon instance per protocol version per host, with a locked pidfile and a peer-uid check
+# One daemon instance per version per host, with a locked pidfile and a peer-uid check
 
-A host runs one **daemon instance** of `bitplane-sessiond serve` per protocol version (ADR 0020). Each instance owns its own socket, pidfile and state directory, all keyed by its version, at the paths ADR 0020 names. During an update two instances run side by side: the old one drains and exits, and the new one adopts its state.
+A host runs one **daemon instance** of `bitplane-sessiond serve` per version (ADR 0020). Each instance owns its own socket, pidfile and state directory, all keyed by its version, at the paths ADR 0020 names. During an update the new instance stops the old one and adopts its state (amended by ADR 0035; the old one no longer drains).
 
 **The pidfile's `flock` is the instance's claim.** An instance takes an exclusive lock on its pidfile before binding the socket and holds it for its lifetime. A starter that cannot take the lock exits, so two racing starters never both bind. A free lock is the only proof that an instance is gone: only then may a starter remove a stale socket, and only then may another version's instance adopt that version's `sessions.json`.
 
@@ -21,6 +21,7 @@ A host runs one **daemon instance** of `bitplane-sessiond serve` per protocol ve
 
 ## Consequences
 
+- Amended by gateway ADR 0039: `stdio` bridges to the newest running instance that accepts its `hello`, starts a daemon only with `setsid` (never a service manager), and gains `--no-start`; `restart [--update]` and `version` print one JSON line for the gateway to log.
 - An instance never touches another version's socket or state while that version's lock is held.
 - On PID 1 in a container the daemon has to reap every child and handle `SIGTERM` itself; starting it there without systemd stays in the fog (ADR 0020).
 - Research: [What the session daemon must do, and what to build on](https://github.com/bp-bitplane/bitplane-sessiond/issues/1); host and paths: ADR 0020 in `bitplane-protocol`.

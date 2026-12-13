@@ -16,6 +16,7 @@ A host connection reaches exactly one daemon connection, relayed byte for byte, 
 
 ## Consequences
 
+- Amended by gateway ADR 0039: the gateway updates only gateway-run hosts, by running `bitplane-sessiond restart --update`, which starts the new version while the old one still runs so this handover applies.
 - An update restarts every session on the host. Through the gateway it happens only on a daemon restart the user asks for, never on connect (gateway ADR 0038); any confirmation is the client's to ask before it starts the new instance.
 - Every daemon runs from `~/.local/share/bitplane/bin/<version>/`, never from an app bundle, so the old binary is still there. Only the M1 daemon, which cc ran from inside its `.app`, can be missing it. In that case the new instance sends `SIGTERM` to the pid in that version's locked pidfile, waits for the lock to free, and adopts its `sessions.json`. ADR 0027 restores after anything but `shutdown { restore: false }`. Amended by [How cc gets a gateway, and who owns the local daemon](https://github.com/bp-bitplane/bitplane-cc/issues/62).
 - Decided in [How the gateway reaches a host's daemon over system SSH](https://github.com/bp-bitplane/bitplane-gateway/issues/5).
