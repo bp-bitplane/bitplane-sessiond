@@ -56,9 +56,9 @@ pub trait AgentAdapter: Send + Sync + 'static {
 
     fn ingest(&self, payload: &Value) -> Option<Ingested>;
 
-    /// The agents the agent's own registry lists as running, host-wide;
-    /// `None` when the registry could not be read. `env` is the login env.
-    fn probe(&self, env: &EnvMap) -> Option<Vec<LiveAgent>>;
+    /// The agents the agent's own registry lists as running, host-wide, as
+    /// `binary` reports them; `None` when the registry could not be read.
+    fn probe(&self, binary: &Path, env: &EnvMap) -> Option<Vec<LiveAgent>>;
 }
 
 /// What an adapter launches: the binary first, then its arguments.
@@ -130,7 +130,10 @@ struct Shared {
     adapter: Arc<dyn AgentAdapter>,
     events: Events,
     bus: Bus,
+    /// The kind's env: the daemon's with its `[agent.<kind>.env]`.
     env: Arc<EnvMap>,
+    /// `[agent.<kind>] command`, when set.
+    command: Option<Result<PathBuf, String>>,
     timing: Timing,
     exe: PathBuf,
     hooks_dir: PathBuf,
@@ -254,7 +257,8 @@ impl Module for Agents {
             adapter: self.adapter.clone(),
             events: context.events,
             bus: context.bus.clone(),
-            env: context.env,
+            env: context.claude.env,
+            command: context.claude.command,
             timing: self.timing,
             exe: self.exe.clone(),
             hooks_dir: context.dirs.runtime.join(HOOKS_DIR),
@@ -264,7 +268,7 @@ impl Module for Agents {
             stopped: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
         });
-        let initial = kind_status(shared.adapter.kind(), &shared.adapter.resolve(&shared.env));
+        let initial = kind_status(shared.adapter.kind(), &shared.binary());
         let mut state = shared.state.lock().unwrap();
         state.kinds.insert(initial.kind.clone(), initial);
         drop(state);
@@ -415,13 +419,25 @@ impl Shared {
         );
         env.insert(HOOK_TOKEN_VAR.into(), token);
         env.insert(SESSION_VAR.into(), session.to_string());
-        Ok(Launch { argv, env })
+        Ok(Launch {
+            argv,
+            env,
+            base: self.env.clone(),
+        })
     }
 
-    /// The kind's binary on the captured `PATH`, if any, and its status; a
-    /// status that changed is broadcast, as it holds for every session.
+    /// The `command` setting, else the kind's binary on its env's `PATH`.
+    fn binary(&self) -> Result<PathBuf, String> {
+        match &self.command {
+            Some(command) => command.clone(),
+            None => self.adapter.resolve(&self.env),
+        }
+    }
+
+    /// The kind's binary, if any, and its status; a status that changed is
+    /// broadcast, as it holds for every session.
     fn resolve(&self) -> (Option<PathBuf>, AgentKindStatus) {
-        let resolved = self.adapter.resolve(&self.env);
+        let resolved = self.binary();
         let status = kind_status(self.adapter.kind(), &resolved);
         let mut state = self.state.lock().unwrap();
         if state.kinds.get(&status.kind) != Some(&status) {

@@ -12,25 +12,6 @@ use crate::env::EnvMap;
 
 use super::stream::Command;
 
-/// Set by a Claude Code session for its children. A shell that inherits them
-/// makes the claude started in it a child session, which saves nothing to
-/// resume (cc's `PARENT_SESSION_VARS`). User settings such as
-/// `CLAUDE_CONFIG_DIR` are deliberately not listed.
-pub const PARENT_SESSION_VARS: &[&str] = &[
-    "AI_AGENT",
-    "CLAUDECODE",
-    "CLAUDE_AGENT_SDK_VERSION",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_EFFORT",
-    "CLAUDE_PID",
-];
-
 pub struct Pty {
     master: Box<dyn MasterPty + Send>,
     input: mpsc::Sender<Vec<u8>>,

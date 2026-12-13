@@ -37,4 +37,4 @@ launchd starts agents without `TMPDIR`; the daemon then uses the same per-user t
 
 ## Environment
 
-However it is started, the daemon reads the login-shell environment once at startup (`$SHELL -l -i`), so sessions and tools see the user's `PATH`. Changes to rc files take effect after a daemon restart.
+However it is started, the daemon reads the login-shell environment once at startup (`$SHELL -l -i`, or `[terminal] shell`), so sessions and tools see the user's `PATH`. The host's [settings file](../settings.md) layers `[env]` on top, which a regular terminal's shell profile then runs after; it can also turn the capture off or give it a timeout. Changes to rc files and settings take effect after a daemon restart.

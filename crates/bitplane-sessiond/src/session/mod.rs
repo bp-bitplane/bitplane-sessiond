@@ -31,7 +31,7 @@ use crate::module::{
 };
 
 use self::persist::{Persist, Record};
-use self::pty::{PARENT_SESSION_VARS, Pty, Spawn};
+use self::pty::{Pty, Spawn};
 use self::stream::Command;
 
 pub use self::spool::{GhosttySpool, SCROLLBACK_BYTES, Spool};
@@ -540,8 +540,14 @@ impl Shared {
                 let argv = vec![shell.display().to_string(), "-l".into()];
                 Ok((argv, entry.env.clone(), root))
             }
-            Ok(Some((Launch { argv, env }, cwd))) => {
-                let mut child_env = entry.env.clone();
+            Ok(Some((Launch { argv, env, base }, cwd))) => {
+                let mut child_env = session_env(
+                    &base,
+                    entry.client_env.as_ref(),
+                    &entry.info.id,
+                    entry.info.plane.as_deref(),
+                    &entry.info.root,
+                );
                 child_env.extend(env);
                 Ok((argv, child_env, cwd))
             }
@@ -927,8 +933,10 @@ fn user_name(name: Option<String>) -> Option<String> {
     name.filter(|name| !name.trim().is_empty())
 }
 
-/// The login-shell env, minus what a parent session or daemon leaked into
-/// it, then the client's `env`, then the session's own variables.
+/// The daemon's env, minus the variables it sets itself and what a parent
+/// Claude Code session leaked into it, then the client's `env`, then the
+/// session's own variables. `SHELL` is the client's, else the daemon's
+/// resolved shell, and is what a regular terminal starts.
 fn session_env(
     login: &EnvMap,
     client: Option<&EnvMap>,
@@ -938,12 +946,13 @@ fn session_env(
 ) -> EnvMap {
     let mut env: EnvMap = login
         .iter()
-        .filter(|(key, _)| {
-            !PARENT_SESSION_VARS.contains(&key.as_str()) && !key.starts_with("BITPLANE_")
-        })
+        .filter(|(key, _)| !crate::settings::is_protected(key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     env.extend(client.cloned().unwrap_or_default());
+    if let (false, Some(shell)) = (env.contains_key("SHELL"), login.get("SHELL")) {
+        env.insert("SHELL".into(), shell.clone());
+    }
     env.insert("BITPLANE_SESSION_ID".into(), id.into());
     if let Some(plane) = plane {
         env.insert("BITPLANE_PLANE_ID".into(), plane.into());

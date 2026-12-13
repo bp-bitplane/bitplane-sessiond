@@ -2,6 +2,7 @@ pub mod agent;
 pub mod autostart;
 pub mod build;
 pub mod client;
+pub mod config_file;
 pub mod connection;
 pub mod dev;
 pub mod env;
@@ -16,6 +17,7 @@ pub mod plane;
 pub mod probe;
 pub mod server;
 pub mod session;
+pub mod settings;
 pub mod state_file;
 pub mod watch;
 

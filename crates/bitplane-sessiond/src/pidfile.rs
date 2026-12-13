@@ -3,7 +3,11 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
+use std::time::{Duration, Instant};
+
 use rustix::fs::{FlockOperation, flock};
+
+const RETRY: Duration = Duration::from_millis(20);
 
 /// The instance's claim (ADR 0022): held for the daemon's lifetime and
 /// released by the kernel when the process dies. The file is never deleted,
@@ -20,6 +24,20 @@ pub enum PidfileError {
 }
 
 impl Pidfile {
+    /// [`Pidfile::acquire`], retried while another instance holds the lock,
+    /// for up to `wait`: an instance that was just shut down still releases it.
+    pub async fn acquire_within(path: &Path, wait: Duration) -> Result<Self, PidfileError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match Self::acquire(path) {
+                Err(PidfileError::Held) if Instant::now() < deadline => {
+                    tokio::time::sleep(RETRY).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub fn acquire(path: &Path) -> Result<Self, PidfileError> {
         let mut file = OpenOptions::new()
             .read(true)

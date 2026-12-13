@@ -63,6 +63,7 @@ impl TestDaemon {
             peer_uid: own_uid(),
             modules: vec![],
             env: Some(EnvMap::new()),
+            settings: self._root.path().join("settings.toml"),
         };
         serve(config, std::future::pending()).await
     }
@@ -128,6 +129,7 @@ impl TestDaemon {
             peer_uid,
             modules,
             env: Some(env),
+            settings: root.path().join("settings.toml"),
         };
         let task = tokio::spawn(serve(config, async move {
             let _ = stopped.await;
@@ -150,9 +152,10 @@ impl TestDaemon {
         panic!("daemon did not bind {}", self.dirs.socket().display());
     }
 
-    /// Bound, or how serving ended before it bound.
+    /// Bound, or how serving ended before it bound; `serve` itself waits
+    /// for a held lock first.
     async fn bound(&mut self) -> Result<(), ServeError> {
-        for _ in 0..200 {
+        for _ in 0..500 {
             if self.dirs.socket().exists() {
                 return Ok(());
             }

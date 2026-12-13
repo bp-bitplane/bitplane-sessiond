@@ -31,11 +31,13 @@ pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {
                 continue;
             }
         }
-        let Some((adapter, env, processes)) = shared.upgrade().map(|shared| {
+        let Some((adapter, binary, env, processes)) = shared.upgrade().map(|shared| {
+            let binary = shared.binary();
             let mut state = shared.state.lock().unwrap();
             state.last_probe = Some(Instant::now());
             (
                 shared.adapter.clone(),
+                binary,
                 shared.env.clone(),
                 state
                     .terminals
@@ -49,7 +51,7 @@ pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {
         let snapshot = Instant::now();
         let probed = tokio::task::spawn_blocking(move || {
             adapter
-                .probe(&env)
+                .probe(binary.as_deref().ok()?, &env)
                 .map(|live| (join(&live, &processes), live))
         })
         .await;

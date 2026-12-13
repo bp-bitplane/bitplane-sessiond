@@ -5,18 +5,20 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use bitplane_sessiond::client::{Client, ClientError};
-use bitplane_sessiond::server::ServeError;
+use bitplane_sessiond::server::{LOCK_WAIT, ServeError};
 use support::{TestDaemon, own_uid, short_tempdir};
 
 #[tokio::test]
-async fn a_second_instance_of_the_same_version_refuses_to_start() {
+async fn a_second_instance_of_the_same_version_refuses_to_start_once_the_lock_wait_is_over() {
     let daemon = TestDaemon::start(vec![]).await;
+    let started = std::time::Instant::now();
 
-    let second = tokio::time::timeout(Duration::from_secs(2), daemon.start_again())
+    let second = tokio::time::timeout(Duration::from_secs(6), daemon.start_again())
         .await
         .unwrap();
 
     assert!(matches!(second, Err(ServeError::AlreadyRunning)));
+    assert!(started.elapsed() >= LOCK_WAIT, "{:?}", started.elapsed());
     daemon.connect_hello().await;
 }
 

@@ -36,8 +36,8 @@ pub trait Module: Send + Sync + 'static {
         &[]
     }
 
-    /// `env` is the login-shell environment, so tools are looked up on the
-    /// user's own `PATH`.
+    /// `env` is the login-shell environment with the settings' `[env]`, so
+    /// tools are looked up on the user's own `PATH`.
     fn probe(&self, env: &EnvMap) -> Availability;
 
     /// Called once, after probing, on available modules only.
@@ -126,11 +126,23 @@ pub struct AgentLink {
 }
 
 /// An agent terminal's PTY child: `argv[0]` is the agent's binary, and
-/// `env` goes on top of the session's.
+/// `env` goes on top of the session's. `base` replaces the daemon's env
+/// under the session's own `session.open` env.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub argv: Vec<String>,
     pub env: EnvMap,
+    pub base: Arc<EnvMap>,
+}
+
+/// What the `[agent.claude]` settings resolved to at startup.
+#[derive(Debug, Clone)]
+pub struct AgentSetup {
+    /// The daemon's env with the kind's own `env` table on top.
+    pub env: Arc<EnvMap>,
+    /// `command`: the binary, or why it can't be launched; `None` looks the
+    /// binary up on `env`'s `PATH`.
+    pub command: Option<Result<PathBuf, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,9 +164,10 @@ pub struct ModuleContext {
     pub dirs: Dirs,
     /// `<state>/<namespace>/`, created before `start`.
     pub state_dir: std::path::PathBuf,
-    /// The login-shell environment captured at startup; what sessions and
-    /// tools are spawned with.
+    /// The login-shell environment captured at startup with the settings'
+    /// `[env]` on top; what sessions and tools are spawned with.
     pub env: Arc<EnvMap>,
+    pub claude: AgentSetup,
     pub events: Events,
     pub bus: Bus,
     pub launchers: Launchers,
@@ -274,6 +287,7 @@ impl Registry {
         modules: Vec<Arc<dyn Module>>,
         dirs: &Dirs,
         env: Arc<EnvMap>,
+        claude: AgentSetup,
         events: Events,
         jobs: Arc<Jobs>,
     ) -> std::io::Result<Self> {
@@ -297,6 +311,7 @@ impl Registry {
                     dirs: dirs.clone(),
                     state_dir,
                     env: env.clone(),
+                    claude: claude.clone(),
                     events: events.clone(),
                     bus: bus.clone(),
                     launchers: launchers.clone(),

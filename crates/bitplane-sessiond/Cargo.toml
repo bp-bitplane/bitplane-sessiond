@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 base64 = "0.22"
-bitplane-protocol = { git = "https://github.com/bp-bitplane/bitplane-protocol", rev = "647db8f7da6e82268904a40c984e5faa0643463d" }
+bitplane-protocol = { git = "https://github.com/bp-bitplane/bitplane-protocol", rev = "f106f6ff2c2a5f9622051f03e4243e0076b4e7cd" }
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 libghostty-vt = "=0.2.2"
@@ -19,6 +19,7 @@ rustix = { version = "1", features = ["fs", "process", "termios"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
