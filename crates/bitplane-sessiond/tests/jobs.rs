@@ -583,7 +583,7 @@ async fn after_a_restart_the_table_is_back_and_an_interrupted_job_failed() {
 #[tokio::test]
 async fn another_versions_jobs_are_adopted_when_its_daemon_is_not_running() {
     let host = Host::new();
-    let older = host.other_version("0");
+    let older = host.other_version("0.0.1");
     let dir = older.state.join("job");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("jobs.json");

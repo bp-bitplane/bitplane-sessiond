@@ -28,12 +28,22 @@ pub struct Config {
     /// `None` captures the login-shell environment at startup, from the
     /// daemon's own; a given env stands in for both.
     pub env: Option<EnvMap>,
-    /// The host's settings file (`settings::locate`).
+    /// The instance's settings file (`Layout::settings`).
     pub settings: PathBuf,
+    /// `BITPLANE_HOME_DIR`, exported into every session and `bp`.
+    pub home: PathBuf,
+    /// Called once the socket is bound and the pidfile lock held.
+    pub on_ready: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// How long `serve` waits for an exiting instance's pidfile lock.
 pub const LOCK_WAIT: Duration = Duration::from_secs(3);
+
+/// `serve --exclusive`'s exit code when another daemon of its instance runs.
+pub const OWNED_EXIT: u8 = 4;
+
+/// How long a stopped M1 instance may take to save its sessions and exit.
+pub const SIDECAR_STOP_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum ServeError {
@@ -50,6 +60,8 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         modules,
         env,
         settings,
+        home,
+        on_ready,
     } = config;
     create_private_dir(&dirs.runtime)?;
     create_private_dir(&dirs.state)?;
@@ -59,6 +71,9 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
             PidfileError::Held => ServeError::AlreadyRunning,
             PidfileError::Io(error) => ServeError::Io(error),
         })?;
+    if let Some(m1) = &dirs.m1 {
+        stop_m1(m1).await;
+    }
     // Before bind: a client may connect as soon as the socket exists, and
     // the sessions restore right after it.
     let build = tokio::task::spawn_blocking(crate::build::current)
@@ -87,10 +102,14 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         }
     };
 
+    if let Some(ready) = on_ready {
+        ready();
+    }
+
     // After bind, so a starter's dial succeeds at once while `hello` waits;
     // before the probes, so they see the user's `PATH`.
     let own = env.clone().unwrap_or_else(env::original);
-    let settings = Arc::new(HostSettings::start(settings, own, env).await);
+    let settings = Arc::new(HostSettings::start(settings, &home, own, env).await);
 
     let events = broadcast::channel(1024).0;
     let jobs = Jobs::load(&dirs, Events(events.clone()));
@@ -157,6 +176,42 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
     Ok(())
 }
 
+/// The version of another running daemon of `dirs`' instance, if any.
+pub fn running_sibling(dirs: &Dirs) -> Option<String> {
+    dirs.sibling_versions()
+        .into_iter()
+        .find(|sibling| crate::pidfile::is_held(&sibling.pidfile()))
+        .and_then(|sibling| Some(sibling.state.file_name()?.to_str()?.to_string()))
+}
+
+/// Sends SIGTERM to the running M1 cc sidecar and waits for its lock, so
+/// its sessions are adopted (ADR 0035).
+async fn stop_m1(m1: &Dirs) {
+    let pidfile = m1.pidfile();
+    if !m1.state.is_dir() || !crate::pidfile::is_held(&pidfile) {
+        return;
+    }
+    let Some(pid) = crate::pidfile::read_pid(&pidfile) else {
+        return;
+    };
+    if pid == rustix::process::getpid() {
+        return;
+    }
+    tracing::info!(pid = pid.as_raw_nonzero(), "stopping the M1 sidecar");
+    if let Err(error) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+        tracing::warn!(%error, "could not signal it");
+        return;
+    }
+    let deadline = std::time::Instant::now() + SIDECAR_STOP_WAIT;
+    while crate::pidfile::is_held(&pidfile) {
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!("the M1 sidecar did not exit; not adopting its sessions");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -175,10 +230,7 @@ impl std::fmt::Display for ServeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ServeError::AlreadyRunning => {
-                write!(
-                    f,
-                    "another daemon instance of this protocol version is running"
-                )
+                write!(f, "another daemon instance of this version is running")
             }
             ServeError::Io(error) => write!(f, "{error}"),
         }

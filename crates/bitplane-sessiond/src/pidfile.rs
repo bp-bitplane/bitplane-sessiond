@@ -81,6 +81,24 @@ pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// Whether an instance holds the lock on `path`; a missing pidfile is free.
+/// Never creates the file.
+pub fn is_held(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    matches!(
+        flock(&file, FlockOperation::NonBlockingLockShared),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    )
+}
+
+/// The pid an instance wrote into its pidfile.
+pub fn read_pid(path: &Path) -> Option<rustix::process::Pid> {
+    let text = std::fs::read_to_string(path).ok()?;
+    rustix::process::Pid::from_raw(text.trim().parse().ok()?)
+}
+
 impl std::fmt::Display for PidfileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

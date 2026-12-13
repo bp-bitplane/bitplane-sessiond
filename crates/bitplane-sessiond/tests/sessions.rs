@@ -14,6 +14,7 @@ async fn open_starts_a_shell_in_the_root_with_the_session_env() {
     env.insert("CLAUDECODE".into(), "1".into());
     env.insert("BITPLANE_SESSION_ID".into(), "inherited".into());
     env.insert("FROM_LOGIN".into(), "login".into());
+    env.insert("BITPLANE_HOME_DIR".into(), "/from-login".into());
     let daemon = TestDaemon::start_with_env(vec![Sessions::module()], env).await;
     let mut client = daemon.connect_hello().await;
 
@@ -26,15 +27,16 @@ async fn open_starts_a_shell_in_the_root_with_the_session_env() {
     let mut screen = Screen::attach(&mut client, id).await;
     screen.type_text(
         &client,
-        "printf '<%s|%s|%s|%s|%s|%s|%s|%s>\\n' \"$(pwd -P)\" \"$BITPLANE_SESSION_ID\" \
+        "printf '<%s|%s|%s|%s|%s|%s|%s|%s|%s>\\n' \"$(pwd -P)\" \"$BITPLANE_SESSION_ID\" \
          \"$BITPLANE_PLANE_ID\" \"$BITPLANE_PLANE_DIR\" \"$TERM\" \"${CLAUDECODE-unset}\" \
-         \"$EXTRA\" \"$FROM_LOGIN\"\r",
+         \"$EXTRA\" \"$FROM_LOGIN\" \"$BITPLANE_HOME_DIR\"\r",
     );
 
     let root = root.path().canonicalize().unwrap();
     let expected = format!(
-        "<{root}|{id}|web|{plain}|xterm-256color|unset|x|login>",
+        "<{root}|{id}|web|{plain}|xterm-256color|unset|x|login|{home}>",
         root = root.display(),
+        home = daemon.home().display(),
         plain = session["root"].as_str().unwrap(),
     );
     screen.wait_for(&mut client, &expected).await;

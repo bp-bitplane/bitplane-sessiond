@@ -4,20 +4,24 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bitplane_sessiond::agent::{Agents, hook};
-use bitplane_sessiond::autostart::connect_or_start;
+use bitplane_sessiond::autostart::{Launch, connect_or_start};
 use bitplane_sessiond::client::Client;
 use bitplane_sessiond::fs::Fs;
 use bitplane_sessiond::git::Git;
-use bitplane_sessiond::paths::Dirs;
+use bitplane_sessiond::paths::{DEFAULT_INSTANCE, Dirs, Layout, m1_dirs, validate_instance};
+use bitplane_sessiond::pidfile::is_held;
 use bitplane_sessiond::plane::Plane;
-use bitplane_sessiond::server::{Config, serve};
+use bitplane_sessiond::server::{Config, OWNED_EXIT, ServeError, running_sibling, serve};
 use bitplane_sessiond::session::Sessions;
-use bitplane_sessiond::{DAEMON_NAME, dev};
+use bitplane_sessiond::{DAEMON_NAME, DAEMON_VERSION, dev, status, stdio};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = DAEMON_NAME, version)]
 struct Cli {
+    /// The instance to work on; each has its own sessions, jobs and settings.
+    #[arg(long, global = true, default_value = DEFAULT_INSTANCE, value_parser = instance_name)]
+    instance: String,
     #[command(subcommand)]
     command: Command,
 }
@@ -32,9 +36,31 @@ enum Command {
         /// Overrides the state directory.
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Shut down with restore once this inherited fd reaches EOF.
+        #[arg(long)]
+        lifeline_fd: Option<i32>,
+        /// Write one byte to this inherited fd once the socket is bound.
+        #[arg(long)]
+        ready_fd: Option<i32>,
+        /// Exit with code 4 at once instead of starting or handing over when
+        /// any version of this instance is already running.
+        #[arg(long)]
+        exclusive: bool,
     },
     /// Forward a hook payload on stdin to the daemon; run by the agent hooks.
     Hook,
+    /// Bridge stdin/stdout to the newest running daemon that accepts this
+    /// version's protocol range, starting this version when none does.
+    Stdio {
+        /// Exit with code 3 instead of starting a daemon.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Print this binary's name, version and protocol range as one JSON line.
+    Version,
+    /// Print the running daemon's session and busy agent counts as one JSON
+    /// line; exits with code 3 when none is running.
+    Status,
     /// Talk to a running daemon by hand.
     Dev {
         /// Connects to this socket instead, and never starts a daemon.
@@ -64,20 +90,104 @@ enum DevCommand {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let Cli { instance, command } = Cli::parse();
+    match command {
         Command::Hook => {
             hook::forward();
             ExitCode::SUCCESS
         }
+        Command::Version => {
+            println!("{}", bitplane_sessiond::version_line());
+            ExitCode::SUCCESS
+        }
+        Command::Status => no_daemon_exit(|| async {
+            let line = status::query(&dirs(&instance)?).await?;
+            println!("{}", serde_json::to_string(&line)?);
+            Ok(())
+        }),
+        Command::Stdio { no_start } => no_daemon_exit(|| async {
+            let stream = stdio::connect(
+                &dirs(&instance)?,
+                &std::env::current_exe()?,
+                &instance,
+                !no_start,
+            )
+            .await?;
+            Ok(stdio::bridge(stream, tokio::io::stdin(), tokio::io::stdout()).await?)
+        }),
         Command::Serve {
             runtime_dir,
             state_dir,
-        } => run(serve_daemon(runtime_dir, state_dir)),
+            lifeline_fd,
+            ready_fd,
+            exclusive,
+        } => {
+            let mut owned = None;
+            let code = run(async {
+                let result = serve_daemon(
+                    instance,
+                    runtime_dir,
+                    state_dir,
+                    lifeline_fd,
+                    ready_fd,
+                    exclusive,
+                )
+                .await;
+                if let Err(error) = &result
+                    && let Some(Owned(version)) = error.downcast_ref::<Owned>()
+                {
+                    owned = Some(version.clone());
+                }
+                result
+            });
+            match owned {
+                Some(version) => {
+                    println!("{}", serde_json::json!({ "owned": { "version": version } }));
+                    ExitCode::from(OWNED_EXIT)
+                }
+                None => code,
+            }
+        }
         Command::Dev {
             socket,
             no_start,
             command,
-        } => run(dev_command(socket, no_start, command)),
+        } => run(dev_command(instance, socket, no_start, command)),
+    }
+}
+
+/// This version's dirs for `instance`, from the process env.
+fn dirs(instance: &str) -> Result<Dirs, String> {
+    let mut dirs = Layout::host()?.dirs(instance, DAEMON_VERSION);
+    if instance == DEFAULT_INSTANCE {
+        dirs.m1 = m1_dirs(&|name| std::env::var(name).ok()).map(Box::new);
+    }
+    Ok(dirs)
+}
+
+fn instance_name(name: &str) -> Result<String, String> {
+    validate_instance(name).map(|()| name.to_string())
+}
+
+/// `run`, exiting with `stdio::NO_DAEMON_EXIT` when no daemon accepted.
+fn no_daemon_exit<F: std::future::Future<Output = Result<(), Box<dyn std::error::Error>>>>(
+    command: impl FnOnce() -> F,
+) -> ExitCode {
+    let mut no_daemon = false;
+    let code = run(async {
+        let result = command().await;
+        no_daemon = result.as_ref().is_err_and(|error| {
+            matches!(
+                error.downcast_ref::<stdio::StdioError>(),
+                Some(stdio::StdioError::NoDaemon { .. })
+            )
+        });
+        result
+    });
+    if no_daemon {
+        ExitCode::from(stdio::NO_DAEMON_EXIT)
+    } else {
+        code
     }
 }
 
@@ -107,20 +217,35 @@ fn run(
 }
 
 async fn serve_daemon(
+    instance: String,
     runtime_dir: Option<PathBuf>,
     state_dir: Option<PathBuf>,
+    lifeline_fd: Option<i32>,
+    ready_fd: Option<i32>,
+    exclusive: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Both given: the host's env may lack XDG_RUNTIME_DIR and TMPDIR.
-    let dirs = match (runtime_dir, state_dir) {
-        (Some(runtime), Some(state)) => Dirs { runtime, state },
-        (runtime, state) => {
-            let host = Dirs::for_host()?;
-            Dirs {
-                runtime: runtime.unwrap_or(host.runtime),
-                state: state.unwrap_or(host.state),
-            }
+    let layout = Layout::host()?;
+    let own = dirs(&instance)?;
+    if exclusive {
+        // No LOCK_WAIT: meanwhile the running daemon would answer the
+        // gateway's readiness check as if it were this one.
+        if is_held(&own.pidfile()) {
+            return Err(Owned(DAEMON_VERSION.into()).into());
         }
+        if let Some(version) = running_sibling(&own) {
+            return Err(Owned(version).into());
+        }
+    }
+    // Overridden dirs are a test's or a hand-run daemon's: never the M1
+    // sidecar's successor.
+    let overridden = runtime_dir.is_some() || state_dir.is_some();
+    let dirs = Dirs {
+        runtime: runtime_dir.unwrap_or(own.runtime),
+        state: state_dir.unwrap_or(own.state),
+        m1: own.m1.filter(|_| !overridden),
     };
+    let lifeline = lifeline_fd.map(lifeline_eof);
+    let on_ready = ready_fd.map(ready_signal);
     let config = Config {
         dirs,
         listener: activated_listener(),
@@ -133,21 +258,84 @@ async fn serve_daemon(
             Plane::module(),
         ],
         env: None,
-        settings: bitplane_sessiond::settings::locate(&bitplane_sessiond::env::original()),
+        settings: layout.settings(&instance),
+        home: layout.home,
+        on_ready,
     };
-    serve(config, shutdown_signal()).await?;
-    Ok(())
+    let served = serve(config, async {
+        match lifeline {
+            Some(eof) => tokio::select! {
+                () = shutdown_signal() => {}
+                _ = eof => tracing::info!("lifeline closed; shutting down with restore"),
+            },
+            None => shutdown_signal().await,
+        }
+    })
+    .await;
+    match served {
+        Err(ServeError::AlreadyRunning) if exclusive => Err(Owned(DAEMON_VERSION.into()).into()),
+        served => Ok(served?),
+    }
+}
+
+/// Another daemon of the instance runs, at this version.
+#[derive(Debug)]
+struct Owned(String);
+
+impl std::fmt::Display for Owned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "version {} of this instance is already running", self.0)
+    }
+}
+
+impl std::error::Error for Owned {}
+
+/// Writes one byte to `fd` and closes it, telling the starter this daemon,
+/// not another answering on the socket, is up.
+fn ready_signal(fd: i32) -> Box<dyn FnOnce() + Send> {
+    use std::io::Write;
+    // SAFETY: the parent hands this fd over for exactly this use.
+    let mut pipe = unsafe { std::fs::File::from_raw_fd(fd) };
+    let _ = rustix::io::fcntl_setfd(&pipe, rustix::io::FdFlags::CLOEXEC);
+    Box::new(move || {
+        let _ = pipe.write_all(b"r");
+    })
+}
+
+/// Resolves once `fd`, the read end of a pipe whose writer holds this
+/// daemon's lifetime, reaches EOF or fails.
+fn lifeline_eof(fd: i32) -> tokio::sync::oneshot::Receiver<()> {
+    use std::io::Read;
+    // SAFETY: the parent hands this fd over for exactly this use.
+    let mut pipe = unsafe { std::fs::File::from_raw_fd(fd) };
+    // Sessions must not inherit it.
+    let _ = rustix::io::fcntl_setfd(&pipe, rustix::io::FdFlags::CLOEXEC);
+    let (closed, eof) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        while matches!(pipe.read(&mut buf), Ok(read) if read > 0) {}
+        let _ = closed.send(());
+    });
+    eof
 }
 
 async fn dev_command(
+    instance: String,
     socket: Option<PathBuf>,
     no_start: bool,
     command: DevCommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = match socket {
         Some(socket) => Client::connect(&socket).await?,
-        None if no_start => Client::connect(&Dirs::for_host()?.socket()).await?,
-        None => connect_or_start(&Dirs::for_host()?, &std::env::current_exe()?).await?,
+        None if no_start => Client::connect(&dirs(&instance)?.socket()).await?,
+        None => {
+            connect_or_start(
+                &dirs(&instance)?,
+                &std::env::current_exe()?,
+                Launch::Instance(&instance),
+            )
+            .await?
+        }
     };
     let hello = client.hello("bitplane-sessiond dev").await?;
     match command {

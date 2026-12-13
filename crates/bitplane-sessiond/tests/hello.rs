@@ -84,7 +84,6 @@ async fn an_incompatible_client_is_refused_and_disconnected() {
         client: ClientInfo {
             name: "future".into(),
             version: "9".into(),
-            via: None,
         },
     };
     let error = client

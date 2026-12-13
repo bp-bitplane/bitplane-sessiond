@@ -11,7 +11,7 @@ use bitplane_protocol::RpcError;
 use bitplane_sessiond::client::Client;
 use bitplane_sessiond::env::EnvMap;
 use bitplane_sessiond::module::{Availability, BoxFuture, Call, Module};
-use bitplane_sessiond::paths::Dirs;
+use bitplane_sessiond::paths::{DEFAULT_INSTANCE, Dirs, Layout};
 use bitplane_sessiond::server::{Config, ServeError, serve};
 use bitplane_sessiond::session::Sessions;
 use serde_json::{Value, json};
@@ -49,10 +49,16 @@ impl TestDaemon {
         let dirs = Dirs {
             runtime: root.path().join("run"),
             state: root.path().join("state"),
+            m1: None,
         };
         let daemon = Self::serve(dirs, root, modules, peer_uid, env);
         daemon.wait_for_socket().await;
         daemon
+    }
+
+    /// The daemon's `BITPLANE_HOME_DIR`.
+    pub fn home(&self) -> &std::path::Path {
+        self._root.path()
     }
 
     /// A second daemon on the same directories, which must refuse to start.
@@ -64,6 +70,8 @@ impl TestDaemon {
             modules: vec![],
             env: Some(EnvMap::new()),
             settings: self._root.path().join("settings.toml"),
+            home: self._root.path().to_path_buf(),
+            on_ready: None,
         };
         serve(config, std::future::pending()).await
     }
@@ -130,6 +138,8 @@ impl TestDaemon {
             modules,
             env: Some(env),
             settings: root.path().join("settings.toml"),
+            home: root.path().to_path_buf(),
+            on_ready: None,
         };
         let task = tokio::spawn(serve(config, async move {
             let _ = stopped.await;
@@ -235,6 +245,8 @@ pub fn shell_env(home: &std::path::Path) -> EnvMap {
     EnvMap::from([
         ("SHELL".into(), "/bin/sh".into()),
         ("HOME".into(), home.display().to_string()),
+        // Never launchd's temp dir: that is where the user's real daemons run.
+        ("TMPDIR".into(), home.display().to_string()),
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("PS1".into(), "$ ".into()),
     ])
@@ -482,9 +494,10 @@ pub enum Stop {
     Sigkill,
 }
 
-/// A host's directories in a temp dir, keyed by protocol version like the
-/// real ones, so other versions' dirs sit next to them.
+/// A host in temp dirs: `home` is its `HOME` and `BITPLANE_HOME_DIR`,
+/// `base` holds the runtime dir and the M1 sidecar's XDG state dir.
 pub struct Host {
+    pub layout: Layout,
     pub dirs: Dirs,
     pub base: PathBuf,
     pub home: tempfile::TempDir,
@@ -494,10 +507,16 @@ pub struct Host {
 impl Host {
     pub fn new() -> Self {
         let (root, base) = short_tempdir();
+        let home = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            home: home.path().to_path_buf(),
+            runtime_base: base.join("run"),
+        };
         Self {
-            dirs: Dirs::for_version(&base.join("run"), &base.join("state")),
+            dirs: layout.dirs(DEFAULT_INSTANCE, env!("CARGO_PKG_VERSION")),
+            layout,
             base,
-            home: tempfile::tempdir().unwrap(),
+            home,
             _root: root,
         }
     }
@@ -509,18 +528,45 @@ impl Host {
 
     /// `bitplane-sessiond serve` with only `env`.
     pub fn serve_with(&self, env: &EnvMap) -> Daemon {
+        self.serve_in(&self.dirs, env)
+    }
+
+    /// `bitplane-sessiond serve` in another version's `dirs`, as if it
+    /// were that version.
+    pub fn serve_in(&self, dirs: &Dirs, env: &EnvMap) -> Daemon {
+        self.spawn_serve(dirs, env, &[])
+    }
+
+    /// `serve` finding its dirs from `env`, as the gateway and `stdio`
+    /// start it; only this way does `local` stop the M1 sidecar.
+    pub fn serve_from_env(&self, env: &EnvMap) -> Daemon {
+        let mut command = std::process::Command::new(DAEMON_EXE);
+        command.arg("serve");
+        self.spawn(command, &self.dirs, env)
+    }
+
+    /// `serve` with `extra` arguments, e.g. `--instance` or `--lifeline-fd`.
+    pub fn spawn_serve(&self, dirs: &Dirs, env: &EnvMap, extra: &[&str]) -> Daemon {
+        let mut command = std::process::Command::new(DAEMON_EXE);
+        command
+            .arg("serve")
+            .arg("--runtime-dir")
+            .arg(&dirs.runtime)
+            .arg("--state-dir")
+            .arg(&dirs.state)
+            .args(extra);
+        self.spawn(command, dirs, env)
+    }
+
+    /// Spawns `command` with only `env`, its stderr to the host's log.
+    pub fn spawn(&self, mut command: std::process::Command, dirs: &Dirs, env: &EnvMap) -> Daemon {
         let log = self.base.join("daemon.log");
         let stderr = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log)
             .unwrap();
-        let child = std::process::Command::new(DAEMON_EXE)
-            .arg("serve")
-            .arg("--runtime-dir")
-            .arg(&self.dirs.runtime)
-            .arg("--state-dir")
-            .arg(&self.dirs.state)
+        let child = command
             .env_clear()
             .envs(env)
             .stdin(Stdio::null())
@@ -530,7 +576,7 @@ impl Host {
             .unwrap();
         Daemon {
             child,
-            socket: self.dirs.socket(),
+            socket: dirs.socket(),
             log,
         }
     }
@@ -539,12 +585,33 @@ impl Host {
         self.dirs.state.join("session").join("sessions.json")
     }
 
-    /// Where another protocol version's daemon keeps its socket and state.
+    /// The env `stdio` and the daemons it starts see: this host's runtime
+    /// and XDG state dirs and the bare shell env.
+    pub fn host_env(&self) -> EnvMap {
+        let mut env = shell_env(self.home.path());
+        env.insert(
+            "XDG_RUNTIME_DIR".into(),
+            self.base.join("run").display().to_string(),
+        );
+        env.insert(
+            "XDG_STATE_HOME".into(),
+            self.base.join("state").display().to_string(),
+        );
+        env
+    }
+
+    /// Where another version of `local` keeps its socket and state.
     pub fn other_version(&self, version: &str) -> Dirs {
-        let versions = |base: &str| self.base.join(base).join("bitplane").join("sessiond");
+        self.layout.dirs(DEFAULT_INSTANCE, version)
+    }
+
+    /// The M1 cc sidecar's dirs, at their old XDG paths.
+    pub fn m1(&self) -> Dirs {
+        let relative = std::path::Path::new("bitplane").join("sessiond").join("1");
         Dirs {
-            runtime: versions("run").join(version),
-            state: versions("state").join(version),
+            runtime: self.base.join("run").join(&relative),
+            state: self.base.join("state").join(relative),
+            m1: None,
         }
     }
 }

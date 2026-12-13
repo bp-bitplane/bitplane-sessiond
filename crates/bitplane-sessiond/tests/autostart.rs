@@ -7,9 +7,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use bitplane_sessiond::autostart::{START_TIMEOUT, connect_or_start};
+use bitplane_sessiond::autostart::{Launch, START_TIMEOUT, connect_or_start};
 use bitplane_sessiond::client::Client;
-use bitplane_sessiond::paths::Dirs;
+use bitplane_sessiond::paths::{Dirs, Layout};
 use bitplane_sessiond::pidfile::Pidfile;
 use support::short_tempdir;
 
@@ -20,7 +20,9 @@ async fn a_client_with_no_daemon_starts_one() {
     let host = Host::new();
 
     let started = Instant::now();
-    let client = connect_or_start(&host.dirs, Path::new(EXE)).await.unwrap();
+    let client = connect_or_start(&host.dirs, Path::new(EXE), Launch::Dirs)
+        .await
+        .unwrap();
     assert!(started.elapsed() < START_TIMEOUT);
 
     let hello = client.hello("test").await.unwrap();
@@ -38,8 +40,8 @@ async fn racing_starters_end_up_on_one_daemon() {
     let host = Host::new();
 
     let (a, b) = tokio::join!(
-        connect_or_start(&host.dirs, Path::new(EXE)),
-        connect_or_start(&host.dirs, Path::new(EXE)),
+        connect_or_start(&host.dirs, Path::new(EXE), Launch::Dirs),
+        connect_or_start(&host.dirs, Path::new(EXE), Launch::Dirs),
     );
     let (a, b) = (a.unwrap(), b.unwrap());
 
@@ -53,9 +55,11 @@ fn dev_hello_starts_a_daemon_from_the_host_environment() {
 
     let output = std::process::Command::new(EXE)
         .args(["dev", "hello"])
-        .env_remove("TMPDIR")
+        .env_clear()
         .env("XDG_RUNTIME_DIR", host.base.join("run"))
         .env("XDG_STATE_HOME", host.base.join("state"))
+        .env("HOME", host.base.join("home"))
+        .env("PATH", "/usr/bin:/bin")
         .env("SHELL", "/bin/sh")
         .output()
         .unwrap();
@@ -78,7 +82,9 @@ async fn a_stale_socket_is_replaced() {
     drop(std::os::unix::net::UnixDatagram::bind(host.dirs.socket()).unwrap());
     assert!(Client::connect(&host.dirs.socket()).await.is_err());
 
-    let client = connect_or_start(&host.dirs, Path::new(EXE)).await.unwrap();
+    let client = connect_or_start(&host.dirs, Path::new(EXE), Launch::Dirs)
+        .await
+        .unwrap();
 
     client.hello("test").await.unwrap();
 }
@@ -147,7 +153,11 @@ impl Host {
     fn new() -> Self {
         let (root, base) = short_tempdir();
         Self {
-            dirs: Dirs::for_version(&base.join("run"), &base.join("state")),
+            dirs: Layout {
+                home: base.join("home"),
+                runtime_base: base.join("run"),
+            }
+            .dirs("local", env!("CARGO_PKG_VERSION")),
             base,
             _root: root,
         }
