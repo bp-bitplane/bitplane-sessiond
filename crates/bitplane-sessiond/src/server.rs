@@ -3,6 +3,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use bitplane_protocol::DaemonInfo;
 use tokio::net::UnixListener;
@@ -31,6 +32,9 @@ pub struct Config {
     pub settings: PathBuf,
 }
 
+/// How long `serve` waits for an exiting instance's pidfile lock.
+pub const LOCK_WAIT: Duration = Duration::from_secs(3);
+
 #[derive(Debug)]
 pub enum ServeError {
     AlreadyRunning,
@@ -49,10 +53,12 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
     } = config;
     create_private_dir(&dirs.runtime)?;
     create_private_dir(&dirs.state)?;
-    let _pidfile = Pidfile::acquire(&dirs.pidfile()).map_err(|error| match error {
-        PidfileError::Held => ServeError::AlreadyRunning,
-        PidfileError::Io(error) => ServeError::Io(error),
-    })?;
+    let _pidfile = Pidfile::acquire_within(&dirs.pidfile(), LOCK_WAIT)
+        .await
+        .map_err(|error| match error {
+            PidfileError::Held => ServeError::AlreadyRunning,
+            PidfileError::Io(error) => ServeError::Io(error),
+        })?;
     // Before bind: a client may connect as soon as the socket exists, and
     // the sessions restore right after it.
     let build = tokio::task::spawn_blocking(crate::build::current)
@@ -108,16 +114,19 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
         events,
         settings,
         stop: Notify::new(),
+        close_listener: Notify::new(),
+        listener_closed: tokio::sync::watch::channel(false).0,
     });
     tracing::info!(socket = %socket.display(), instance = %shared.daemon.instance, "listening");
 
     let next_id = AtomicU64::new(1);
     // Dropped on shutdown, which closes every connection with it.
     let mut connections = tokio::task::JoinSet::new();
+    let mut listener = Some(listener);
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            accepted = listener.accept() => {
+            accepted = async { listener.as_ref().expect("guarded").accept().await }, if listener.is_some() => {
                 let Ok((stream, _)) = accepted else { continue };
                 match stream.peer_cred() {
                     Ok(cred) if cred.uid() == peer_uid => {
@@ -129,13 +138,20 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
                 }
             }
             Some(_) = connections.join_next() => {}
+            () = shared.close_listener.notified() => {
+                listener = None;
+                if bound_here {
+                    let _ = std::fs::remove_file(&socket);
+                }
+                shared.listener_closed.send_replace(true);
+            }
             () = &mut shutdown => break,
             () = shared.stop.notified() => break,
         }
     }
     // A no-op after `daemon.shutdown`, which already shut the modules down.
     shared.registry.shutdown(true);
-    if bound_here {
+    if bound_here && listener.is_some() {
         let _ = std::fs::remove_file(&socket);
     }
     Ok(())

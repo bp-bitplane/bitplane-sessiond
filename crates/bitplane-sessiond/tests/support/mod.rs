@@ -152,9 +152,10 @@ impl TestDaemon {
         panic!("daemon did not bind {}", self.dirs.socket().display());
     }
 
-    /// Bound, or how serving ended before it bound.
+    /// Bound, or how serving ended before it bound; `serve` itself waits
+    /// for a held lock first.
     async fn bound(&mut self) -> Result<(), ServeError> {
-        for _ in 0..200 {
+        for _ in 0..500 {
             if self.dirs.socket().exists() {
                 return Ok(());
             }

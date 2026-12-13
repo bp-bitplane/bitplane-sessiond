@@ -24,6 +24,10 @@ pub struct Shared {
     pub settings: Arc<HostSettings>,
     /// Set after `daemon.shutdown` is answered; the daemon then exits.
     pub stop: Notify,
+    /// Asks the accept loop to close the listener and unlink the socket,
+    /// which it reports in `listener_closed`.
+    pub close_listener: Notify,
+    pub listener_closed: tokio::sync::watch::Sender<bool>,
 }
 
 pub async fn serve_connection(stream: UnixStream, id: u64, shared: Arc<Shared>) {
@@ -70,6 +74,13 @@ pub async fn serve_connection(stream: UnixStream, id: u64, shared: Arc<Shared>) 
                     if let Handled::Shutdown { id, restore } =
                         handle_message(&bytes, &connection, &shared)
                     {
+                        // No redial may reach this instance once the client has its reply.
+                        shared.close_listener.notify_one();
+                        let _ = shared
+                            .listener_closed
+                            .subscribe()
+                            .wait_for(|closed| *closed)
+                            .await;
                         tracing::info!(restore, "shutting down on request");
                         shared.registry.shutdown(restore);
                         if let Some(id) = id {
@@ -108,8 +119,8 @@ pub async fn serve_connection(stream: UnixStream, id: u64, shared: Arc<Shared>) 
 
 enum Handled {
     Dispatched,
-    /// `daemon.shutdown`: the connection answers it, then closes, and the
-    /// daemon exits.
+    /// `daemon.shutdown`: the connection answers it once the listener is
+    /// closed, then closes, and the daemon exits.
     Shutdown {
         id: Option<Id>,
         restore: bool,

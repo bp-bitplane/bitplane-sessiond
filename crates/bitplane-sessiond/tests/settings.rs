@@ -962,6 +962,10 @@ async fn sessions_restored_after_a_shutdown_get_the_saved_settings() {
         .await
         .unwrap();
     assert_eq!(reply, json!({}));
+    assert!(
+        Client::connect(&fixture.host.dirs.socket()).await.is_err(),
+        "no connection is accepted once shutdown is answered"
+    );
     drop(client);
 
     let mut second = fixture.host.serve_with(&fixture.env);
@@ -979,6 +983,35 @@ async fn sessions_restored_after_a_shutdown_get_the_saved_settings() {
     screen.type_text(&client, "echo \"got-$V-$MINE\"\r");
     screen.wait_for(&mut client, "got-two-m").await;
     first.wait().await;
+}
+
+#[tokio::test]
+async fn serve_waits_for_an_exiting_instances_lock() {
+    let fixture = Fixture::new();
+    let held = bitplane_sessiond::pidfile::try_lock(&fixture.host.dirs.pidfile())
+        .unwrap()
+        .unwrap();
+
+    let mut daemon = fixture.host.serve_with(&fixture.env);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(held);
+
+    daemon.connect().await.hello("test").await.unwrap();
+}
+
+#[tokio::test]
+async fn serve_gives_up_on_a_lock_held_past_the_wait() {
+    let fixture = Fixture::new();
+    let _held = bitplane_sessiond::pidfile::try_lock(&fixture.host.dirs.pidfile())
+        .unwrap()
+        .unwrap();
+    let started = Instant::now();
+
+    let mut daemon = fixture.host.serve_with(&fixture.env);
+    daemon.wait().await;
+
+    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert!(!fixture.host.dirs.socket().exists());
 }
 
 async fn set(client: &Client, revision: &Value, ops: Value) -> Result<Value, RpcError> {
