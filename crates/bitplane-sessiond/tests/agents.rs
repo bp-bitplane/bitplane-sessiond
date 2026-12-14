@@ -987,6 +987,37 @@ async fn restore_resumes_the_agent_session_each_session_last_started() {
 }
 
 #[tokio::test]
+async fn a_finished_turn_marks_the_session_active_and_a_restore_keeps_it() {
+    let mut fixture = Fixture::start().await;
+    let (id, mut screen) = fixture.claude_terminal(json!({})).await;
+    let opened = fixture.last_active_at(&id).await;
+    assert!(opened > 0);
+
+    fixture.say(&mut screen, "start a1 startup").await;
+    assert_eq!(fixture.changed().await["state"], json!({ "kind": "idle" }));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    fixture.say(&mut screen, "prompt").await;
+    assert_eq!(fixture.changed().await["state"], json!({ "kind": "busy" }));
+    assert_eq!(fixture.last_active_at(&id).await, opened);
+
+    fixture.say(&mut screen, "stop").await;
+    assert_eq!(fixture.changed().await["state"], json!({ "kind": "idle" }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fixture.last_active_at(&id).await == opened {
+        assert!(
+            Instant::now() < deadline,
+            "the finished turn never marked {id}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ended = fixture.last_active_at(&id).await;
+    assert!(ended > opened);
+
+    let fixture = fixture.restart().await;
+    assert_eq!(fixture.last_active_at(&id).await, ended);
+}
+
+#[tokio::test]
 async fn claude_exiting_keeps_the_link_for_a_restart() {
     let mut fixture = Fixture::start().await;
     let (id, mut screen) = fixture.claude_terminal(json!({})).await;
@@ -1577,6 +1608,12 @@ impl Fixture {
             .find(|session| session["id"] == id)
             .unwrap()
             .clone()
+    }
+
+    async fn last_active_at(&self, id: &str) -> u64 {
+        self.session_info(id).await["lastActiveAt"]
+            .as_u64()
+            .unwrap()
     }
 
     async fn status_becomes(&self, id: &str, status: Value) {

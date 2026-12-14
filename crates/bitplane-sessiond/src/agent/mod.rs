@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::env::EnvMap;
 use crate::module::{
-    AgentLink, AgentLinkChanged, Availability, BoxFuture, Bus, Call, Events, Launch, LaunchError,
-    Module, ModuleContext,
+    AgentLink, AgentLinkChanged, AgentTurnEnded, Availability, BoxFuture, Bus, Call, Events,
+    Launch, LaunchError, Module, ModuleContext,
 };
 use crate::session::{SessionClosed, SessionForeground};
 
@@ -732,9 +732,21 @@ impl Shared {
     fn change(&self, tracked: &mut Tracked, change: impl FnOnce(&mut Agent)) {
         let before = tracked.agent.clone();
         change(&mut tracked.agent);
-        if tracked.agent != before {
-            self.emit_changed(tracked.agent.clone());
+        if tracked.agent == before {
+            return;
         }
+        if before.state == AgentState::Busy
+            && matches!(
+                tracked.agent.state,
+                AgentState::Idle | AgentState::Waiting { .. }
+            )
+            && let Some(session) = &tracked.agent.session
+        {
+            self.bus.publish(AgentTurnEnded {
+                session: session.clone(),
+            });
+        }
+        self.emit_changed(tracked.agent.clone());
     }
 
     /// A look at an agent terminal's PTY child, which is the agent itself

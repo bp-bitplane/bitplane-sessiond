@@ -26,8 +26,8 @@ use tokio::sync::oneshot;
 
 use crate::env::{self, EnvMap};
 use crate::module::{
-    AgentLink, AgentLinkChanged, Availability, BoxFuture, Bus, Call, Connection, Events, Launch,
-    LaunchError, Launchers, Module, ModuleContext, params,
+    AgentLink, AgentLinkChanged, AgentTurnEnded, Availability, BoxFuture, Bus, Call, Connection,
+    Events, Launch, LaunchError, Launchers, Module, ModuleContext, params,
 };
 
 use self::persist::{Persist, Record};
@@ -308,6 +308,7 @@ impl Shared {
             agent: link,
             agent_cwd: cwd,
             exited: None,
+            last_active_at: crate::job::now_millis(),
         });
         let launched = match self.launch(&entry) {
             Err(LaunchError::Refused(error)) => return Err(error),
@@ -401,6 +402,7 @@ impl Shared {
             agent,
             agent_cwd,
             exited,
+            last_active_at,
         } = record;
         let env = session_env(&self.env, client_env.as_ref(), &id, plane.as_deref(), &root);
         let weak = Arc::downgrade(self);
@@ -410,6 +412,7 @@ impl Shared {
             info: Session {
                 id,
                 seq,
+                last_active_at,
                 root,
                 plane,
                 name,
@@ -602,6 +605,7 @@ impl Shared {
                     .agent_link(&entry.info.id, entry.agent.as_ref()),
                 agent_cwd: entry.cwd.clone(),
                 exited: entry.exited,
+                last_active_at: entry.info.last_active_at,
             })
             .collect();
         records.sort_by_key(|record| record.seq);
@@ -808,6 +812,16 @@ impl Shared {
         });
     }
 
+    fn active(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.sessions.get_mut(id) else {
+            return;
+        };
+        entry.info.last_active_at = crate::job::now_millis();
+        self.persist.touch();
+        self.changed(&entry.info);
+    }
+
     fn changed(&self, session: &Session) {
         self.events.emit(
             method::SESSION_CHANGED,
@@ -866,22 +880,30 @@ fn save(shared: &Weak<Shared>) {
     }
 }
 
-/// Saves the sessions whenever another module changed an agent link.
+/// Saves the sessions whenever another module changed an agent link, and
+/// marks a session active when its agent finished a turn.
 fn follow_links(
     mut messages: tokio::sync::broadcast::Receiver<Arc<dyn std::any::Any + Send + Sync>>,
     shared: &Weak<Shared>,
 ) {
     loop {
-        let changed = match messages.blocking_recv() {
-            Ok(message) => message.is::<AgentLinkChanged>(),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+        let message = match messages.blocking_recv() {
+            Ok(message) => Some(message),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        if changed {
-            shared.persist.touch();
+        match message {
+            Some(message) => {
+                if let Some(ended) = message.downcast_ref::<AgentTurnEnded>() {
+                    shared.active(&ended.session);
+                } else if message.is::<AgentLinkChanged>() {
+                    shared.persist.touch();
+                }
+            }
+            None => shared.persist.touch(),
         }
     }
 }
