@@ -698,3 +698,32 @@ pub fn write_sessions(dirs: &Dirs, file: Value) -> PathBuf {
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
     path
 }
+
+/// Sends SIGTERM to the daemon `stdio` started, through its pidfile, while
+/// it still holds the lock.
+pub struct StopStarted<'a>(pub &'a Host);
+
+impl Drop for StopStarted<'_> {
+    fn drop(&mut self) {
+        StopDirs(self.0.dirs.clone());
+    }
+}
+
+/// [`StopStarted`] for any instance's dirs.
+pub struct StopDirs(pub Dirs);
+
+impl Drop for StopDirs {
+    fn drop(&mut self) {
+        let pidfile = self.0.pidfile();
+        if !bitplane_sessiond::pidfile::is_held(&pidfile) {
+            return;
+        }
+        if let Some(pid) = bitplane_sessiond::pidfile::read_pid(&pidfile) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bitplane_sessiond::pidfile::is_held(&pidfile) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

@@ -10,6 +10,7 @@ pub mod fs;
 pub mod git;
 pub mod git_cli;
 pub mod job;
+pub mod lifecycle;
 pub mod module;
 pub mod paths;
 pub mod pidfile;

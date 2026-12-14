@@ -8,6 +8,7 @@ use bitplane_sessiond::autostart::{Launch, connect_or_start};
 use bitplane_sessiond::client::Client;
 use bitplane_sessiond::fs::Fs;
 use bitplane_sessiond::git::Git;
+use bitplane_sessiond::lifecycle::{self, LifecycleError};
 use bitplane_sessiond::paths::{DEFAULT_INSTANCE, Dirs, Layout, m1_dirs, validate_instance};
 use bitplane_sessiond::pidfile::is_held;
 use bitplane_sessiond::plane::Plane;
@@ -61,6 +62,22 @@ enum Command {
     /// Print the running daemon's session and busy agent counts as one JSON
     /// line; exits with code 3 when none is running.
     Status,
+    /// Restart the instance's running version, which restores its sessions,
+    /// and print the version line of the daemon now running. For daemons run
+    /// by hand; the gateway restarts its local instances itself.
+    Restart {
+        /// Start this version instead, over an older one only; the new
+        /// instance hands the old one over and adopts its sessions.
+        #[arg(long)]
+        update: bool,
+    },
+    /// Stop this version's daemon of the instance and print this binary's
+    /// version line; exits with code 3 when none is running.
+    Shutdown {
+        /// Save the sessions for the next instance to restore.
+        #[arg(long)]
+        restore: bool,
+    },
     /// Talk to a running daemon by hand.
     Dev {
         /// Connects to this socket instead, and never starts a daemon.
@@ -103,6 +120,24 @@ fn main() -> ExitCode {
         Command::Status => no_daemon_exit(|| async {
             let line = status::query(&dirs(&instance)?).await?;
             println!("{}", serde_json::to_string(&line)?);
+            Ok(())
+        }),
+        Command::Restart { update } => run(async {
+            let layout = Layout::host()?;
+            let line = lifecycle::restart(
+                &layout,
+                &dirs(&instance)?,
+                &std::env::current_exe()?,
+                &instance,
+                update,
+            )
+            .await?;
+            println!("{line}");
+            Ok(())
+        }),
+        Command::Shutdown { restore } => no_daemon_exit(|| async {
+            lifecycle::shutdown(&dirs(&instance)?, restore).await?;
+            println!("{}", bitplane_sessiond::version_line());
             Ok(())
         }),
         Command::Stdio { no_start } => no_daemon_exit(|| async {
@@ -180,6 +215,9 @@ fn no_daemon_exit<F: std::future::Future<Output = Result<(), Box<dyn std::error:
             matches!(
                 error.downcast_ref::<stdio::StdioError>(),
                 Some(stdio::StdioError::NoDaemon { .. })
+            ) || matches!(
+                error.downcast_ref::<LifecycleError>(),
+                Some(LifecycleError::NotRunning { .. })
             )
         });
         result

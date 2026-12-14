@@ -7,7 +7,7 @@ use bitplane_protocol::{Frame, decode_envelope};
 use bitplane_sessiond::client::Client;
 use bitplane_sessiond::pidfile::{Pidfile, is_held};
 use serde_json::{Value, json};
-use support::{DAEMON_EXE, Host, Stop, open};
+use support::{DAEMON_EXE, Host, Stop, StopDirs, StopStarted, open};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
@@ -524,34 +524,5 @@ impl RefusingInstance {
 impl Drop for RefusingInstance {
     fn drop(&mut self) {
         self.task.abort();
-    }
-}
-
-/// Sends SIGTERM to the daemon `stdio` started, through its pidfile, while
-/// it still holds the lock.
-struct StopStarted<'a>(&'a Host);
-
-impl Drop for StopStarted<'_> {
-    fn drop(&mut self) {
-        StopDirs(self.0.dirs.clone());
-    }
-}
-
-/// [`StopStarted`] for any instance's dirs.
-struct StopDirs(bitplane_sessiond::paths::Dirs);
-
-impl Drop for StopDirs {
-    fn drop(&mut self) {
-        let pidfile = self.0.pidfile();
-        if !is_held(&pidfile) {
-            return;
-        }
-        if let Some(pid) = bitplane_sessiond::pidfile::read_pid(&pidfile) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while is_held(&pidfile) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
     }
 }
