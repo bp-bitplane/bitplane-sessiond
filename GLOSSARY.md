@@ -43,8 +43,12 @@ The long-lived `bitplane-sessiond` of a host; it owns that host's sessions and j
 _Avoid_: Host agent, server, per-user daemon, sessiond (when meaning the running process)
 
 **Daemon instance**:
-One running `bitplane-sessiond` process of one version; after an update the old instance hands its sessions over to the new one and exits.
+One running `bitplane-sessiond` process of one instance name and version; after an update the old instance hands its sessions over to the new one and exits.
 _Avoid_: Daemon (when meaning one version's process), versioned daemon
+
+**Instance name**:
+The name that keeps several daemons apart on one OS account, each a host with its own sessions, jobs and settings; it is `local` unless chosen.
+_Avoid_: Profile, namespace, instance (alone)
 
 **Daemon restart**:
 Stopping the session daemon on request so a new daemon instance starts and restores every session; it is how saved settings and newly installed tools take effect.

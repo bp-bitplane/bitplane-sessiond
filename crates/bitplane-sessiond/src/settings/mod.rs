@@ -32,6 +32,7 @@ pub const PROTECTED: &[&str] = &[
     "BITPLANE_PLANE_DIR",
     "BITPLANE_HOOK_SOCKET",
     "BITPLANE_HOOK_TOKEN",
+    "BITPLANE_HOME_DIR",
     "TERM",
     "COLORTERM",
     "TERM_PROGRAM",
@@ -63,14 +64,6 @@ pub fn is_protected(name: &str) -> bool {
     PROTECTED.contains(&name) || PARENT_SESSION_VARS.contains(&name)
 }
 
-/// `settings.toml` under the config dir of the daemon's own `env`.
-pub fn locate(env: &EnvMap) -> PathBuf {
-    config_file::config_dir(env)
-        .join("bitplane")
-        .join("sessiond")
-        .join("settings.toml")
-}
-
 /// The root's `settings.*` methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -91,6 +84,7 @@ impl Method {
 /// The settings this instance started with, and the file as it is now.
 pub struct HostSettings {
     path: PathBuf,
+    home: String,
     own: EnvMap,
     /// What the capture returned, or the daemon's own env without one.
     base: EnvMap,
@@ -113,8 +107,10 @@ struct Resolution {
 
 impl HostSettings {
     /// Loads `path`, picks the shell and captures its login env from `own`,
-    /// the daemon's own env; `given` stands in for the capture.
-    pub async fn start(path: PathBuf, own: EnvMap, given: Option<EnvMap>) -> Self {
+    /// the daemon's own env; `given` stands in for the capture. `home` is
+    /// the `BITPLANE_HOME_DIR` everything is started with.
+    pub async fn start(path: PathBuf, home: &Path, own: EnvMap, given: Option<EnvMap>) -> Self {
+        let home = home.display().to_string();
         let snapshot = file::read(&path);
         let error = snapshot.error(&path);
         if let Some(error) = &error {
@@ -137,9 +133,17 @@ impl HostSettings {
                 }
             }
         };
-        let resolution = resolve(&settings, &base, shell, capture.clone(), &mut warnings);
+        let resolution = resolve(
+            &settings,
+            &base,
+            &home,
+            shell,
+            capture.clone(),
+            &mut warnings,
+        );
         Self {
             path,
+            home,
             own,
             base,
             capture,
@@ -236,7 +240,7 @@ impl HostSettings {
             true => (&self.base, self.capture.clone()),
             false => (&self.own, CaptureStatus::Disabled),
         };
-        let next = resolve(&settings, base, shell, capture, &mut warnings);
+        let next = resolve(&settings, base, &self.home, shell, capture, &mut warnings);
         Settings {
             path: self.path.display().to_string(),
             pending_restart: snapshot.revision != self.loaded.revision,
@@ -298,12 +302,14 @@ fn pick_shell(settings: &FileSettings, own: &EnvMap, warnings: &mut Vec<Settings
 fn resolve(
     settings: &FileSettings,
     base: &EnvMap,
+    home: &str,
     shell: Shell,
     status: CaptureStatus,
     warnings: &mut Vec<SettingsWarning>,
 ) -> Resolution {
     let mut base = base.clone();
     base.insert("SHELL".into(), shell.path.clone());
+    base.insert("BITPLANE_HOME_DIR".into(), home.into());
     let (env_vars, env) = layer(&base, &settings.env, &["env"], warnings);
     let (claude_vars, claude_env) = layer(
         &env,

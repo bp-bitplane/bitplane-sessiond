@@ -214,7 +214,7 @@ async fn another_versions_sessions_are_adopted_when_its_daemon_is_not_running() 
     ]
     .into();
     first.stop(&client, Stop::Sigterm).await;
-    let older = host.other_version("0");
+    let older = host.other_version("0.0.1");
     let older_file = write_sessions(
         &older,
         json!({ "version": 1, "sessions": [
@@ -225,7 +225,7 @@ async fn another_versions_sessions_are_adopted_when_its_daemon_is_not_running() 
               "size": { "cols": 80, "rows": 24 } },
         ]}),
     );
-    let running = host.other_version("7");
+    let running = host.other_version("0.0.7");
     let running_file = write_sessions(
         &running,
         json!({ "version": 1, "sessions": [

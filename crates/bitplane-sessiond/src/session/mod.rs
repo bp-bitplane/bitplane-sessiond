@@ -953,6 +953,9 @@ fn session_env(
     if let (false, Some(shell)) = (env.contains_key("SHELL"), login.get("SHELL")) {
         env.insert("SHELL".into(), shell.clone());
     }
+    if let Some(home) = login.get("BITPLANE_HOME_DIR") {
+        env.insert("BITPLANE_HOME_DIR".into(), home.clone());
+    }
     env.insert("BITPLANE_SESSION_ID".into(), id.into());
     if let Some(plane) = plane {
         env.insert("BITPLANE_PLANE_ID".into(), plane.into());

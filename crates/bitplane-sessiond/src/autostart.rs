@@ -27,11 +27,15 @@ pub enum StartError {
 /// The socket is never unlinked here: a racing starter's daemon may have just
 /// bound it. `serve` removes a stale one while holding the pidfile lock, and
 /// every starter but one fails that lock and exits.
-pub async fn connect_or_start(dirs: &Dirs, exe: &Path) -> Result<Client, StartError> {
+pub async fn connect_or_start(
+    dirs: &Dirs,
+    exe: &Path,
+    launch: Launch<'_>,
+) -> Result<Client, StartError> {
     if let Ok(client) = Client::connect(&dirs.socket()).await {
         return Ok(client);
     }
-    spawn_detached(dirs, exe).map_err(StartError::Spawn)?;
+    spawn_detached(dirs, exe, launch).map_err(StartError::Spawn)?;
 
     let deadline = Instant::now() + START_TIMEOUT;
     let mut delay = Duration::from_millis(10);
@@ -47,7 +51,20 @@ pub async fn connect_or_start(dirs: &Dirs, exe: &Path) -> Result<Client, StartEr
     }
 }
 
-fn spawn_detached(dirs: &Dirs, exe: &Path) -> std::io::Result<()> {
+/// How a started `serve` finds its dirs.
+#[derive(Debug, Clone, Copy)]
+pub enum Launch<'a> {
+    /// `serve --instance <name>`: from the env it inherits, which must be
+    /// the env `dirs` came from. Only this way does `local` stop the M1
+    /// sidecar and adopt its sessions.
+    Instance(&'a str),
+    /// `serve --runtime-dir --state-dir`: exactly `dirs`, never the M1
+    /// sidecar.
+    Dirs,
+}
+
+/// Runs `exe serve` in its own session, output to `dirs`' log.
+pub fn spawn_detached(dirs: &Dirs, exe: &Path, launch: Launch<'_>) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -58,12 +75,16 @@ fn spawn_detached(dirs: &Dirs, exe: &Path) -> std::io::Result<()> {
         .mode(0o600)
         .open(dirs.log())?;
     let mut command = Command::new(exe);
+    command.arg("serve");
+    match launch {
+        Launch::Instance(instance) => command.arg("--instance").arg(instance),
+        Launch::Dirs => command
+            .arg("--runtime-dir")
+            .arg(&dirs.runtime)
+            .arg("--state-dir")
+            .arg(&dirs.state),
+    };
     command
-        .arg("serve")
-        .arg("--runtime-dir")
-        .arg(&dirs.runtime)
-        .arg("--state-dir")
-        .arg(&dirs.state)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

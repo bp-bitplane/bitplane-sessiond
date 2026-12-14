@@ -76,7 +76,7 @@ impl Fixture {
     }
 
     fn settings_path(&self) -> PathBuf {
-        self.home.join("config/bitplane/sessiond/settings.toml")
+        self.home.join(".bitplane/sessiond/local/settings.toml")
     }
 
     fn write(&self, text: &str) {

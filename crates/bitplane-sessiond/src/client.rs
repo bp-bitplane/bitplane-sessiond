@@ -118,7 +118,6 @@ impl Handle {
             client: ClientInfo {
                 name: client.into(),
                 version: crate::DAEMON_VERSION.into(),
-                via: None,
             },
         };
         let result = self

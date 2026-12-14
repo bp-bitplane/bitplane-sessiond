@@ -48,16 +48,13 @@ impl Rows {
 }
 
 /// Resolves the planes directory the way bp does: `$BITPLANE_PLANES_DIR`,
-/// then `planes_dir` in bp's config file, then `~/planes`.
+/// then `planes` under `BITPLANE_HOME_DIR`.
 pub fn resolve_planes_dir(env: &EnvMap) -> PathBuf {
     let home = env.get("HOME").map(PathBuf::from).unwrap_or_default();
     if let Some(dir) = env.get("BITPLANE_PLANES_DIR").filter(|d| !d.is_empty()) {
         return expand_tilde(dir, &home);
     }
-    if let Some(dir) = config_planes_dir(&config_path(env, &home)) {
-        return expand_tilde(&dir, &home);
-    }
-    home.join("planes")
+    crate::paths::home_dir(&|name| env.get(name).cloned()).join("planes")
 }
 
 /// bp's plane id rules: `[a-z0-9][a-z0-9._-]*`, at most 64 characters, and
@@ -224,24 +221,6 @@ fn decode<T: serde::de::DeserializeOwned>(response: &Value, action: &str) -> Res
         .map_err(|error| format!("bp's `{action}` response could not be read: {error}"))
 }
 
-fn config_path(env: &EnvMap, home: &Path) -> PathBuf {
-    if let Some(path) = env.get("BITPLANE_CONFIG").filter(|p| !p.is_empty()) {
-        return expand_tilde(path, home);
-    }
-    let config_home = env
-        .get("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
-    config_home.join("bitplane").join("config.toml")
-}
-
-fn config_planes_dir(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let table: toml::Table = text.parse().ok()?;
-    table.get("planes_dir")?.as_str().map(str::to_owned)
-}
-
 fn expand_tilde(path: &str, home: &Path) -> PathBuf {
     match path.strip_prefix('~') {
         Some("") => home.to_path_buf(),
@@ -283,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn the_planes_dir_resolves_env_then_config_then_home() {
+    fn the_planes_dir_resolves_env_then_the_bitplane_home_dir_never_the_config_file() {
         let config = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(config.path().join("bitplane")).unwrap();
         std::fs::write(
@@ -296,18 +275,22 @@ mod tests {
         assert_eq!(
             resolve_planes_dir(&env(&[
                 ("HOME", "/h"),
-                ("XDG_CONFIG_HOME", xdg),
+                ("BITPLANE_HOME_DIR", "/scoped"),
                 ("BITPLANE_PLANES_DIR", "~/work")
             ])),
             PathBuf::from("/h/work")
         );
         assert_eq!(
-            resolve_planes_dir(&env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", xdg)])),
-            PathBuf::from("/h/elsewhere")
+            resolve_planes_dir(&env(&[
+                ("HOME", "/h"),
+                ("XDG_CONFIG_HOME", xdg),
+                ("BITPLANE_HOME_DIR", "/scoped")
+            ])),
+            PathBuf::from("/scoped/planes")
         );
         assert_eq!(
-            resolve_planes_dir(&env(&[("HOME", "/nonexistent-home")])),
-            PathBuf::from("/nonexistent-home/planes")
+            resolve_planes_dir(&env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", xdg)])),
+            PathBuf::from("/h/planes")
         );
     }
 
