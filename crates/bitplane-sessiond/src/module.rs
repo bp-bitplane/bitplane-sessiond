@@ -159,6 +159,13 @@ pub struct AgentLinkChanged {
     pub session: String,
 }
 
+/// Published on the bus when a session's agent finished a turn: it left
+/// `busy` for `idle` or `waiting`.
+#[derive(Debug, Clone)]
+pub struct AgentTurnEnded {
+    pub session: String,
+}
+
 pub struct ModuleContext {
     /// This instance's directories.
     pub dirs: Dirs,

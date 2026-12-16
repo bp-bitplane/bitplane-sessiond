@@ -45,6 +45,9 @@ pub struct Record {
     /// An agent terminal whose agent exited comes back exited with this code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exited: Option<i32>,
+    /// Unix milliseconds; `0` in a file written before it was kept.
+    #[serde(default)]
+    pub last_active_at: u64,
 }
 
 /// What a daemon starts with: its own sessions, then other versions' after
