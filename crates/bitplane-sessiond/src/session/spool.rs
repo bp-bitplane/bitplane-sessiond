@@ -1,4 +1,4 @@
-//! A session's terminal state (ADR 0025), behind a trait in the shape of
+//! A session's terminal state, behind a trait in the shape of
 //! shpool's `SessionSpool`.
 
 use bitplane_protocol::session::Size;

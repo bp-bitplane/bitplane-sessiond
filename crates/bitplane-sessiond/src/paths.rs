@@ -13,7 +13,7 @@ pub struct Layout {
     pub runtime_base: PathBuf,
 }
 
-/// One daemon instance's directories (ADR 0020): `runtime` holds its socket
+/// One daemon instance's directories: `runtime` holds its socket
 /// and pidfile, `state` what it persists. One pair per (instance, version).
 #[derive(Debug, Clone)]
 pub struct Dirs {

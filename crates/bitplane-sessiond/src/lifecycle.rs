@@ -1,5 +1,5 @@
 //! `shutdown` and `restart [--update]`, an update handing the old version
-//! over (ADR 0035): for daemons run by hand; the gateway restarts its local
+//! over: for daemons run by hand; the gateway restarts its local
 //! instances itself.
 
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ pub async fn restart(
 }
 
 /// Stops every older running version of the instance with restore, so this
-/// version, started next, adopts their sessions (ADR 0035). Each stops
+/// version, started next, adopts their sessions. Each stops
 /// through its own installed binary when there is one.
 async fn hand_over(layout: &Layout, dirs: &Dirs, instance: &str) -> Result<(), LifecycleError> {
     let own = VersionKey::parse(DAEMON_VERSION);

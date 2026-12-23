@@ -1,7 +1,7 @@
 //! A session's output stream: one thread that owns its [`Spool`] and its
 //! attachments. Commands are handled in order, so an attach takes its
-//! snapshot and subscribes between two output chunks (ADR 0024), and the PTY
-//! reader never waits on it or on any client (ADR 0026).
+//! snapshot and subscribes between two output chunks, and the PTY
+//! reader never waits on it or on any client.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -15,11 +15,11 @@ use crate::module::{Connection, Reply};
 
 use super::spool::{GhosttySpool, Spool};
 
-/// Unacknowledged bytes allowed in flight per attachment (cc ADR 0003).
+/// Unacknowledged bytes allowed in flight per attachment.
 pub const WINDOW: u64 = 128 * 1024;
 /// Once the window is full, sending resumes when unacked bytes drop to this.
 pub const LOW_WATER: u64 = 32 * 1024;
-/// Output queued for one attachment past which it is behind (ADR 0026).
+/// Output queued for one attachment past which it is behind.
 pub const MAX_QUEUE: usize = 256 * 1024;
 /// Largest OUTPUT frame.
 pub const MAX_FRAME: usize = 16 * 1024;

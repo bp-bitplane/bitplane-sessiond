@@ -1,7 +1,7 @@
-//! The `session` module: shells, and agent terminals' agents (ADR 0029), on
-//! PTYs the daemon owns, and attachments that show and type into them (ADRs
-//! 0025, 0026), persisted and restored as fresh processes across daemon
-//! restarts (ADR 0027).
+//! The `session` module: shells, and agent terminals' agents, on
+//! PTYs the daemon owns, and attachments that show and type into them,
+//! persisted and restored as fresh processes across daemon
+//! restarts.
 
 mod persist;
 mod pty;
@@ -90,12 +90,12 @@ struct Entry {
     /// The env `session.open` was given, which a restore starts from.
     client_env: Option<EnvMap>,
     /// The link the session was opened or restored with; an agent module's
-    /// own decision overrides it (ADR 0031).
+    /// own decision overrides it.
     agent: Option<AgentLink>,
     /// Where `session.open` asked the agent to start instead of the root.
     cwd: Option<String>,
     /// An agent terminal's exit code once its agent exited; it is restored
-    /// exited (ADR 0027).
+    /// exited.
     exited: Option<i32>,
     stream: mpsc::Sender<Command>,
     /// `None` once the process exited or failed to start.
@@ -778,7 +778,7 @@ impl Shared {
         Ok(())
     }
 
-    /// The latest active attachment owns the size (ADR 0026).
+    /// The latest active attachment owns the size.
     fn activity(&self, state: &mut State, attachment: AttachmentId) {
         let Some(attached) = state
             .attachments

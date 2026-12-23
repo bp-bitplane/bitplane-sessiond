@@ -1,6 +1,7 @@
-//! The registry poll (ADR 0030): while any agent works, or runs without
-//! hooks, the agent's own registry is read and wins over the hooks; while
-//! any agent is live at all, it is read now and then to see `/bg`.
+//! The registry poll: while any agent works, or runs without
+//! hooks, the agent's own registry is read and wins over the hooks, since
+//! no hook fires when the user interrupts a turn with Esc. While any
+//! agent is live at all, it is read now and then to see `/bg`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -233,7 +234,7 @@ impl Shared {
 
     /// `entry` becomes its session's agent, tracked by the registry alone.
     /// With no `SessionStart` to follow, the link follows the registry's id
-    /// once it is seen in a turn (ADR 0031).
+    /// once it is seen in a turn.
     fn adopt(&self, state: &mut State, session: SessionId, entry: &LiveAgent) {
         let Some(agent_session) = entry.agent_session.clone() else {
             return;

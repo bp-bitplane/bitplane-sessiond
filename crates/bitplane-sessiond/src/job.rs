@@ -1,4 +1,4 @@
-//! The root module's job table (ADR 0034): every job of every kind, their
+//! The root module's job table: every job of every kind, their
 //! capped logs and per-connection log scopes, and `jobs.json`, which brings
 //! the table back after a restart. Modules contribute kinds through
 //! [`Jobs::start`] and report on a job through its [`JobHandle`].
@@ -80,7 +80,7 @@ struct Log {
 
 impl Jobs {
     /// Reads this instance's table and adopts every other version's whose
-    /// daemon is not running (ADR 0027); a job that was running comes back
+    /// daemon is not running; a job that was running comes back
     /// failed, and every restored job's log is one note line.
     pub fn load(dirs: &Dirs, events: Events) -> Arc<Jobs> {
         let state_dir = dirs.state.join(NAMESPACE);

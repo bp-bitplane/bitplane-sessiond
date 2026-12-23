@@ -1,5 +1,5 @@
-//! `stdio`: one daemon connection on stdin/stdout, for the gateway (gateway
-//! ADR 0039). It bridges to the newest running instance that accepts a
+//! `stdio`: one daemon connection on stdin/stdout, for the gateway.
+//! It bridges to the newest running instance that accepts a
 //! `hello` with this binary's protocol range.
 
 use std::path::Path;

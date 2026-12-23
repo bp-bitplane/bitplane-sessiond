@@ -1,4 +1,4 @@
-//! The `plane.create` job kind (ADR 0034): one `bp` with the request on
+//! The `plane.create` job kind: one `bp` with the request on
 //! stdin and progress on fd 3. Its phase comes from the progress events,
 //! its log is `bp`'s stderr, and how it ended is `bp`'s answer alone.
 

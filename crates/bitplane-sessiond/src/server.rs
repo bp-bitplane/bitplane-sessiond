@@ -22,7 +22,7 @@ pub struct Config {
     pub dirs: Dirs,
     /// A socket handed over by systemd or launchd (`LISTEN_FDS`).
     pub listener: Option<std::os::unix::net::UnixListener>,
-    /// Connections from any other uid are closed unread (ADR 0022).
+    /// Connections from any other uid are closed unread.
     pub peer_uid: u32,
     pub modules: Vec<Arc<dyn Module>>,
     /// `None` captures the login-shell environment at startup, from the
@@ -185,7 +185,7 @@ pub fn running_sibling(dirs: &Dirs) -> Option<String> {
 }
 
 /// Sends SIGTERM to the running M1 cc sidecar and waits for its lock, so
-/// its sessions are adopted (ADR 0035).
+/// its sessions are adopted.
 async fn stop_m1(m1: &Dirs) {
     let pidfile = m1.pidfile();
     if !m1.state.is_dir() || !crate::pidfile::is_held(&pidfile) {

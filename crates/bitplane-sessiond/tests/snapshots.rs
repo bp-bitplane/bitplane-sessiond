@@ -1,4 +1,4 @@
-//! Snapshot fidelity (ADR 0025): the raw stream fed into one terminal and its
+//! Snapshot fidelity: the raw stream fed into one terminal and its
 //! snapshot written into a fresh one must leave both terminals the same.
 
 use std::time::{Duration, Instant};
