@@ -9,7 +9,7 @@ use rustix::fs::{FlockOperation, flock};
 
 const RETRY: Duration = Duration::from_millis(20);
 
-/// The instance's claim (ADR 0022): held for the daemon's lifetime and
+/// The instance's claim: held for the daemon's lifetime and
 /// released by the kernel when the process dies. The file is never deleted,
 /// since unlinking it would let a second starter lock a fresh inode.
 pub struct Pidfile {

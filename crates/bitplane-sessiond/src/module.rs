@@ -1,4 +1,4 @@
-//! The `Module` seam (ADR 0023): every built-in module owns one namespace,
+//! The `Module` seam: every built-in module owns one namespace,
 //! is probed once at startup, and is reached through the root router.
 
 use std::any::Any;
@@ -48,7 +48,7 @@ pub trait Module: Send + Sync + 'static {
     fn ready(&self) {}
 
     /// What the agent terminal `session` runs as its PTY child in `cwd`, an
-    /// agent of `kind` resuming `link` (ADR 0029). `None` from a module that
+    /// agent of `kind` resuming `link`. `None` from a module that
     /// runs no agents of that kind.
     fn launch(
         &self,
@@ -67,7 +67,7 @@ pub trait Module: Send + Sync + 'static {
     }
 
     /// The restored agent terminal `session` came back with `link` and no
-    /// process (ADR 0027); its agent is listed as it was, exited.
+    /// process; its agent is listed as it was, exited.
     fn restored_exited(&self, _session: &str, _kind: &str, _link: &AgentLink) {}
 
     /// Where an agent session of `kind` this module knows started.
@@ -84,7 +84,7 @@ pub trait Module: Send + Sync + 'static {
     fn disconnected(&self, _connection: u64) {}
 
     /// The daemon is about to exit: save what the next instance restores
-    /// (when `restore`, ADR 0027) and stop taking changes. Called at most
+    /// (when `restore`) and stop taking changes. Called at most
     /// once, on every module before any [`Module::terminate`].
     fn shutdown(&self, _restore: bool) {}
 
@@ -116,8 +116,8 @@ pub struct Connection {
     pub client: Option<JobClient>,
 }
 
-/// The agent session an agent terminal resumes, and where it started
-/// (ADR 0031); persisted with the session (ADR 0027).
+/// The agent session an agent terminal resumes, and where it started;
+/// persisted with the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLink {
@@ -416,7 +416,7 @@ impl Registry {
     /// Every available module's [`Module::shutdown`], then every one's
     /// [`Module::terminate`], once, and the job table's last save; later
     /// calls do nothing. Sessions persist the agent links before the agent
-    /// module stops taking hooks, and only then are the PTYs hung up (ADR 0031).
+    /// module stops taking hooks, and only then are the PTYs hung up.
     pub fn shutdown(&self, restore: bool) {
         if self.shut_down.swap(true, Ordering::SeqCst) {
             return;

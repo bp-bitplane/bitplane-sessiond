@@ -1,4 +1,4 @@
-//! Starting the daemon on demand (ADR 0022): dial, and on no answer run
+//! Starting the daemon on demand: dial, and on no answer run
 //! `serve` detached and dial again until it answers.
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

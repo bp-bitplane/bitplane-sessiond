@@ -10,7 +10,7 @@ GitHub issues across the `bp-bitplane` repos, collected on org Project #1; cross
 
 ### Domain docs
 
-The docs and glossary are in `bitplane-docs`; ADRs are in `docs/adr/`. See `docs/agents/domain.md`. ADRs share one numbering across the stack's repos.
+The docs and glossary are in `bitplane-docs`. See `docs/agents/domain.md`.
 
 ### User docs
 

@@ -1,4 +1,4 @@
-//! Running `bp` (ADR 0033): every run is `bp --stdin --json` with one
+//! Running `bp`: every run is `bp --stdin --json` with one
 //! `Request` on stdin, in the captured environment.
 
 use std::ffi::OsStr;

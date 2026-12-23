@@ -1,6 +1,6 @@
 //! The `agent` module: agent terminals, whose PTY child is a coding agent
 //! launched with per-session hooks, tracked through those hooks and the
-//! agent's own polled registry (ADRs 0029–0031). Each agent kind is one
+//! agent's own polled registry. Each agent kind is one
 //! [`AgentAdapter`]; this module owns everything kind-neutral.
 
 pub mod claude;
@@ -109,7 +109,7 @@ pub struct LiveAgent {
 }
 
 /// How often the registry is polled, and how long a launched agent may run
-/// without a `SessionStart` before it is tracked by poll (ADR 0030).
+/// without a `SessionStart` before it is tracked by poll.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     /// While any agent is busy, waiting or tracked by poll.
@@ -164,7 +164,7 @@ struct Terminal {
     token: Option<String>,
     /// The agent session it last started.
     current: Option<AgentSessionId>,
-    /// Its agent link, once this module set it (ADR 0031).
+    /// Its agent link, once this module set it.
     link: Option<AgentLink>,
     /// The link its current agent session takes once it has a conversation:
     /// Claude Code writes none before the first prompt, so it can't be resumed.
@@ -247,7 +247,7 @@ impl Module for Agents {
     }
 
     /// Always available: a missing agent binary makes its kind unavailable
-    /// and its terminals `spawnFailed`, not the module (ADR 0029).
+    /// and its terminals `spawnFailed`, not the module.
     fn probe(&self, _env: &EnvMap) -> Availability {
         Availability::Available { info: None }
     }
@@ -482,7 +482,7 @@ impl Shared {
         Ok(())
     }
 
-    /// Tracks `link`'s agent session as `resuming` in `session` (ADR 0030)
+    /// Tracks `link`'s agent session as `resuming` in `session`
     /// and makes it the session's link.
     fn resuming(&self, state: &mut State, session: &str, link: &AgentLink) {
         let id = &link.agent_session;
@@ -630,6 +630,8 @@ impl Shared {
                 });
                 self.used(&mut state, session, &agent_session);
             }
+            // Keeps the link: Claude Code also ends its session when the daemon
+            // stops or the machine reboots, and a restore resumes the link.
             AgentEvent::Ended => self.update(&mut state, session, &agent_session, |agent| {
                 agent.state = AgentState::Exited
             }),
@@ -659,7 +661,7 @@ impl Shared {
     }
 
     /// `agent` is now its session's agent; the one it replaces, if any, is
-    /// removed (ADR 0031). The same agent session started again keeps what
+    /// removed. The same agent session started again keeps what
     /// the registry and the last failed turn said about it.
     fn start_agent(&self, state: &mut State, mut agent: Agent, pid: Option<u32>) {
         let session = agent.session.clone().expect("started in a session");
@@ -749,9 +751,9 @@ impl Shared {
         self.emit_changed(tracked.agent.clone());
     }
 
-    /// A look at an agent terminal's PTY child, which is the agent itself
-    /// (ADR 0029); regular terminals are not tracked. The child gone ends
-    /// every agent that started before (ADR 0030). A launched child that
+    /// A look at an agent terminal's PTY child, which is the agent itself;
+    /// regular terminals are not tracked. The child gone ends
+    /// every agent that started before. A launched child that
     /// sent no `SessionStart` yet may be an agent whose hooks are blocked.
     fn foreground(&self, message: &SessionForeground) {
         let mut state = self.state.lock().unwrap();
@@ -846,7 +848,7 @@ async fn follow_sessions(bus: Bus, shared: Weak<Shared>) {
 
 /// Whether the session's PTY child, the terminal's own `claude`, ran the
 /// hook, directly or through one shell. A `/fork` copy inherits the hook env
-/// but runs deeper, in Claude Code's background host (ADR 0029). Only a
+/// but runs deeper, in Claude Code's background host. Only a
 /// message from an older forwarder lacks the grandparent; its shell may be
 /// gone by now.
 fn sent_by(child: Option<u32>, message: &hook::Message) -> bool {

@@ -1,4 +1,4 @@
-//! Scoped watches (ADR 0032): one scope per connection, replaced whole by
+//! Scoped watches: one scope per connection, replaced whole by
 //! each `*.watch`, over OS watchers shared and ref-counted across
 //! connections. A module owns one [`Watches`] and decides through
 //! [`Targets`] what its paths mean.

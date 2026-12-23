@@ -1,7 +1,7 @@
 //! The `plane` module: cc's sidebar model from `bp list`, the planes
 //! directory and its drafts, re-read when the planes directory changes, and
-//! any `bp` request passed through (ADR 0033), and the `plane.create` job
-//! kind (ADR 0034). Every call is its own `bp`;
+//! any `bp` request passed through, and the `plane.create` job
+//! kind. Every call is its own `bp`;
 //! only the model's re-reads are coalesced, so they land in order.
 
 mod bp;

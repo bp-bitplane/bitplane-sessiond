@@ -1,4 +1,4 @@
-//! Running the git CLI (ADR 0032), the one way the daemon reads git.
+//! Running the git CLI, the one way the daemon reads git.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;

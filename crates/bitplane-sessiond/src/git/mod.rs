@@ -1,5 +1,5 @@
 //! The `git` module: status per repo path, blobs at HEAD or the index, and
-//! watching repos, all read through the git CLI (ADR 0032). A repo path is
+//! watching repos, all read through the git CLI. A repo path is
 //! a worktree: a folder holding `.git`. Watches cover the worktree and its
 //! git dirs recursively.
 

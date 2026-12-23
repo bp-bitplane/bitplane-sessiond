@@ -1,4 +1,4 @@
-//! The hook channel (ADR 0029): `bitplane-sessiond hook` forwards one hook
+//! The hook channel: `bitplane-sessiond hook` forwards one hook
 //! payload per connection to the daemon, outside the client protocol.
 
 use std::io::{Read, Write};

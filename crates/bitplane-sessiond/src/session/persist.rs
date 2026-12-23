@@ -1,4 +1,4 @@
-//! `sessions.json`: what a restored session comes back with (ADR 0027).
+//! `sessions.json`: what a restored session comes back with.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
@@ -34,7 +34,7 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvMap>,
     pub size: Size,
-    /// Set on an agent terminal (ADR 0029).
+    /// Set on an agent terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

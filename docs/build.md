@@ -12,7 +12,7 @@ The daemon ships for the six bootstrap targets, so M2's bootstrap can install it
 
 ## libghostty-vt
 
-Every target links libghostty-vt (ADR 0025), which `libghostty-vt-sys` builds from ghostty's source with Zig. `scripts/build-env.sh <command>` runs a command with what that build needs, and `build-targets.sh` and CI run every cargo command through it:
+Every target links libghostty-vt, which `libghostty-vt-sys` builds from ghostty's source with Zig. `scripts/build-env.sh <command>` runs a command with what that build needs, and `build-targets.sh` and CI run every cargo command through it:
 
 - `GHOSTTY_SOURCE_DIR` pointing at `vendor/ghostty` (gitignored), which `scripts/vendor-ghostty.sh` fetches at the commit the crate pins. Without it the crate's build script clones ghostty itself.
 - On macOS, `scripts/macos-sdk/` first on `PATH` (see below).

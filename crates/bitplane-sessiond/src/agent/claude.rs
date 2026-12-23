@@ -1,5 +1,5 @@
 //! The Claude Code adapter: Claude terminals launch `claude --settings
-//! <per-session hooks file>` (ADR 0029), and what those hooks mean (ADR 0030).
+//! <per-session hooks file>`, and what those hooks mean.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

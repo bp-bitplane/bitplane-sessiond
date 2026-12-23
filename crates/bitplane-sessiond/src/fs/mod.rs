@@ -1,5 +1,5 @@
 //! The `fs` module: listing, reading and watching any path the daemon's OS
-//! account can read (ADR 0032). Watches are non-recursive: a path is one
+//! account can read. Watches are non-recursive: a path is one
 //! folder.
 
 mod list;
