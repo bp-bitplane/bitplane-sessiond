@@ -10,7 +10,13 @@ GitHub issues across the `bp-bitplane` repos, collected on org Project #1; cross
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`. `GLOSSARY.md` is a synced copy of the stack glossary in `bitplane-protocol`; edit it there. ADRs share one numbering across the stack's repos.
+The docs and glossary are in `bitplane-docs`; ADRs are in `docs/adr/`. See `docs/agents/domain.md`. ADRs share one numbering across the stack's repos.
+
+### User docs
+
+Concepts, guides and reference live under `docs/sessiond/` in [bitplane-docs](https://github.com/bp-bitplane/bitplane-docs). Each reference page carries a status admonition under its `# ` heading: `:::implemented`, `:::in-progress` (body names what is missing) or `:::not-implemented`.
+
+A change in behaviour includes a `bitplane-docs` PR that updates its page and the page's admonition.
 
 ## Building against a local protocol checkout
 
