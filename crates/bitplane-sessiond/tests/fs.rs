@@ -167,6 +167,40 @@ async fn changes_in_a_watched_folder_arrive_but_not_from_its_subfolders() {
 }
 
 #[tokio::test]
+async fn reading_a_watched_folder_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = folder(dir.path(), "web");
+    write(&web.join("a.txt"), "a");
+    let daemon = TestDaemon::start(vec![Fs::module()]).await;
+    let mut client = daemon.connect_hello().await;
+    watch_settled(&mut client, &[&web]).await;
+
+    list(&client, &web).await;
+    client
+        .call("fs.read", Some(json!({ "path": web.join("a.txt") })))
+        .await
+        .unwrap();
+
+    assert_quiet(&mut client).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_write_through_a_shared_mmap_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = folder(dir.path(), "web");
+    let file = web.join("a.txt");
+    write(&file, "a");
+    let daemon = TestDaemon::start(vec![Fs::module()]).await;
+    let mut client = daemon.connect_hello().await;
+    watch_settled(&mut client, &[&web]).await;
+
+    write_through_mmap(&file, b'b');
+
+    assert_eq!(next_change(&mut client).await, changed(&web));
+}
+
+#[tokio::test]
 async fn an_empty_watch_stops_events() {
     let dir = tempfile::tempdir().unwrap();
     let a = folder(dir.path(), "a");
@@ -346,6 +380,31 @@ fn folder(parent: &Path, name: &str) -> PathBuf {
 fn write(path: &Path, contents: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, contents).unwrap();
+}
+
+/// Replaces the first byte of `path`.
+#[cfg(target_os = "linux")]
+fn write_through_mmap(path: &Path, byte: u8) {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    // SAFETY: maps one byte of a non-empty file, unmapped before it closes.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            1,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        );
+        assert_ne!(map, libc::MAP_FAILED);
+        *map.cast::<u8>() = byte;
+        assert_eq!(libc::munmap(map, 1), 0);
+    }
 }
 
 fn leak(text: &str) -> &'static str {

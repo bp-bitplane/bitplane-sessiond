@@ -11,8 +11,13 @@ use std::time::{Duration, SystemTime};
 
 use bitplane_protocol::fs::WatchParams;
 use bitplane_protocol::{Frame, Notification, RpcError};
-use notify_debouncer_mini::notify::RecommendedWatcher;
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify_debouncer_mini::notify::event::{AccessKind, AccessMode};
+use notify_debouncer_mini::notify::{
+    self, Event, EventHandler, EventKind, RecommendedWatcher, Watcher, WatcherKind,
+};
+use notify_debouncer_mini::{
+    Config, DebounceEventHandler, DebounceEventResult, Debouncer, new_debouncer_opt,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -21,11 +26,52 @@ use crate::module::{Availability, BoxFuture, Call, Connection, Reply, absolute};
 
 pub use notify_debouncer_mini::notify::RecursiveMode;
 
-pub const DEBOUNCE: Duration = Duration::from_millis(250);
+const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// How often watched targets are checked for having vanished, for the
 /// removals an OS watcher does not report.
 const SWEEP: Duration = Duration::from_millis(1500);
+
+/// A debounced OS watcher that reports changes but not reads.
+pub fn debouncer(handler: impl DebounceEventHandler) -> notify::Result<Debouncer<ChangeWatcher>> {
+    new_debouncer_opt(Config::default().with_timeout(DEBOUNCE), handler)
+}
+
+/// The OS watcher without reads: inotify reports every open, so the daemon's
+/// own reads would wake the refresh that made them.
+pub struct ChangeWatcher(RecommendedWatcher);
+
+impl Watcher for ChangeWatcher {
+    fn new<F: EventHandler>(mut handler: F, config: notify::Config) -> notify::Result<Self> {
+        let changes = move |event: notify::Result<Event>| {
+            if event.as_ref().map_or(true, is_change) {
+                handler.handle_event(event);
+            }
+        };
+        RecommendedWatcher::new(changes, config).map(Self)
+    }
+
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        self.0.watch(path, mode)
+    }
+
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        self.0.unwatch(path)
+    }
+
+    fn kind() -> WatcherKind {
+        RecommendedWatcher::kind()
+    }
+}
+
+/// Closing a written file counts: inotify reports nothing else for a write
+/// through a shared `mmap`.
+fn is_change(event: &Event) -> bool {
+    match event.kind {
+        EventKind::Access(access) => access == AccessKind::Close(AccessMode::Write),
+        _ => true,
+    }
+}
 
 /// What a module's watched paths mean.
 pub trait Targets: Send + 'static {
@@ -112,7 +158,7 @@ pub struct Subscriber {
 
 struct Hub {
     state: Mutex<State>,
-    debouncer: Mutex<Debouncer<RecommendedWatcher>>,
+    debouncer: Mutex<Debouncer<ChangeWatcher>>,
     batches: Mutex<Option<mpsc::UnboundedReceiver<Vec<PathBuf>>>>,
 }
 
@@ -301,7 +347,7 @@ impl<T: Targets> Follower<T> {
 impl Hub {
     fn new() -> Result<Arc<Hub>, String> {
         let (batches, receiver) = mpsc::unbounded_channel();
-        let debouncer = new_debouncer(DEBOUNCE, move |result: DebounceEventResult| {
+        let debouncer = debouncer(move |result: DebounceEventResult| {
             if let Ok(events) = result {
                 let _ = batches.send(events.into_iter().map(|event| event.path).collect());
             }
