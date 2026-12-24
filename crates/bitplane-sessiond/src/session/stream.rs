@@ -30,7 +30,7 @@ pub enum Command {
         generation: u64,
         data: Vec<u8>,
     },
-    /// A new shell: the terminal starts fresh and every attachment gets a
+    /// A new child: the terminal starts fresh and every attachment gets a
     /// SNAPSHOT of it at the current offset.
     Restart {
         generation: u64,

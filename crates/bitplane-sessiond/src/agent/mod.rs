@@ -196,7 +196,7 @@ struct Candidate {
 
 #[derive(Debug, Clone, Default)]
 struct Processes {
-    shell: Option<u32>,
+    child: Option<u32>,
     group: Option<u32>,
 }
 
@@ -572,7 +572,7 @@ impl Shared {
             tracing::debug!(session = %message.session, "dropped a hook with a wrong session or token");
             return;
         };
-        if !sent_by(terminal.processes.shell, &message) {
+        if !sent_by(terminal.processes.child, &message) {
             tracing::debug!(session = %message.session, "dropped a hook from another claude than the session's");
             return;
         }
@@ -767,17 +767,17 @@ impl Shared {
         let previous = std::mem::replace(
             &mut terminal.processes,
             Processes {
-                shell: message.shell,
+                child: message.child,
                 group: message.group,
             },
         );
-        if message.shell.is_none() {
+        if message.child.is_none() {
             terminal.candidate = None;
             self.exit_agents(&mut state, &message.session, message.at);
             self.wake.notify_one();
             return;
         }
-        if previous.shell != message.shell
+        if previous.child != message.child
             && let Some(launched) = terminal.launched.take()
         {
             terminal.candidate = Some(Candidate {
