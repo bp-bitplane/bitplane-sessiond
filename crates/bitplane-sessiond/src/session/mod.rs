@@ -768,7 +768,7 @@ impl Shared {
         }
         let session = attached.session.clone();
         if state.sessions.get(&session).is_none_or(|e| e.pty.is_none()) {
-            return Err((ErrorCode::SessionExited, "the shell has exited".into()));
+            return Err((ErrorCode::SessionExited, "the session has exited".into()));
         }
         // Resized first, so the child reads this input at the new size.
         self.activity(&mut state, attachment);
