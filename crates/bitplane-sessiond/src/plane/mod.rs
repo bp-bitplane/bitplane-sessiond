@@ -17,8 +17,7 @@ use bitplane_protocol::plane::{
     PlaneProjectsResult, PlanesModel,
 };
 use bitplane_protocol::{ErrorCode, RpcError, method};
-use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify_debouncer_mini::{DebounceEventResult, Debouncer};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -30,7 +29,7 @@ use model::{resolve_planes_dir, validate_plane_id};
 use crate::env::EnvMap;
 use crate::job::{Jobs, now_millis};
 use crate::module::{Availability, BoxFuture, Call, Events, Module, ModuleContext, params};
-use crate::watch::DEBOUNCE;
+use crate::watch::{ChangeWatcher, RecursiveMode, debouncer};
 
 const NAMESPACE: &str = "plane";
 
@@ -60,7 +59,7 @@ struct State {
 }
 
 struct Watcher {
-    debouncer: Debouncer<RecommendedWatcher>,
+    debouncer: Debouncer<ChangeWatcher>,
     watched: BTreeSet<PathBuf>,
 }
 
@@ -157,7 +156,7 @@ impl Module for Plane {
             watcher: Mutex::new(None),
         });
         let weak = Arc::downgrade(&shared);
-        match new_debouncer(DEBOUNCE, move |result: DebounceEventResult| {
+        match debouncer(move |result: DebounceEventResult| {
             if let (Ok(events), Some(shared)) = (result, weak.upgrade())
                 && !events.is_empty()
             {

@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use support::{Screen, TestDaemon, open, shell_env};
 
 const WAIT: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_millis(1500);
+/// Lets a fresh OS watcher settle before the test counts refreshes.
+const SETTLE: Duration = Duration::from_millis(400);
 
 /// Answers `--version --json` from `$FAKE_BP/version`, and a request on
 /// stdin from `$FAKE_BP/<action>.{sleep,stderr,stdout,exit}`, recording
@@ -246,6 +249,22 @@ async fn refresh_reruns_bp_list_and_answers_with_plane_changed() {
     assert_eq!(reply, json!({}));
     let model = changed_until(&mut client, |model| row(model, "elsewhere").is_some()).await;
     assert_eq!(kind(&model, "elsewhere"), Some("plane"));
+}
+
+#[tokio::test]
+async fn a_refresh_does_not_trigger_another() {
+    let fake = Fake::new();
+    fake.plane_dir("draft");
+    let daemon = fake.start().await;
+    let client = daemon.connect_hello().await;
+    loaded(&client).await;
+    tokio::time::sleep(SETTLE).await;
+    let before = fake.requests().len();
+
+    client.call("plane.refresh", None).await.unwrap();
+    tokio::time::sleep(QUIET).await;
+
+    assert_eq!(fake.requests().len(), before + 1);
 }
 
 #[tokio::test]
