@@ -4,10 +4,6 @@ Long-lived per-host daemon that owns PTYs and keeps shells and agents alive acro
 
 ## Agent skills
 
-### Issue tracker
-
-GitHub issues across the `bp-bitplane` repos, collected on org Project #1; cross-cutting work goes in `bitplane-protocol`. See `docs/agents/issue-tracker.md`.
-
 ### Domain docs
 
 The docs and glossary are in `bitplane-docs`. See `docs/agents/domain.md`.
