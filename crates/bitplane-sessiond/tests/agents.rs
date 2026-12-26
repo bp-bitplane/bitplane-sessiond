@@ -13,6 +13,7 @@ use bitplane_protocol::ErrorCode;
 use bitplane_sessiond::agent::{Agents, Timing};
 use bitplane_sessiond::client::{Client, ClientError};
 use bitplane_sessiond::env::EnvMap;
+use bitplane_sessiond::module::Module;
 use bitplane_sessiond::session::Sessions;
 use serde_json::{Value, json};
 use support::{Host, Screen, Stop, TestDaemon, next_event, open, shell_env, wait_until};
@@ -309,6 +310,37 @@ async fn a_background_fork_never_takes_the_terminals_agent() {
     let listed = fixture.list().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["agentSession"], "a1");
+}
+
+#[tokio::test]
+async fn an_agent_a_module_runs_is_not_taken_by_a_resume_inside_a_terminal() {
+    let modules = modules();
+    let agents = modules[1].clone();
+    let mut fixture = Fixture::start_with(modules).await;
+    let run = json!({
+        "kind": "claude",
+        "agentSession": "m1",
+        "session": null,
+        "runBy": { "module": "example", "id": "e1" },
+        "cwd": "/planes/web",
+        "state": { "kind": "busy" },
+        "tracking": "module",
+    });
+    agents.agent_changed(serde_json::from_value(run.clone()).unwrap());
+    assert_eq!(fixture.changed().await, run);
+    let (_, mut screen) = fixture.claude_terminal(json!({})).await;
+    fixture.say(&mut screen, "start a1 startup").await;
+    fixture.say(&mut screen, "prompt").await;
+
+    fixture.say(&mut screen, "start m1 resume").await;
+    fixture.say(&mut screen, "prompt").await;
+
+    let listed = fixture.list().await;
+    assert_eq!(listed[0], run);
+    assert_eq!(listed[1]["agentSession"], "a1");
+    let shutdown = fixture.restart().await;
+    // The terminal's own conversation is what it resumes.
+    assert!(shutdown.calls().ends_with(" --resume a1\n"));
 }
 
 #[tokio::test]
@@ -1501,9 +1533,13 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with(modules()).await
+    }
+
+    async fn start_with(modules: Vec<std::sync::Arc<dyn Module>>) -> Self {
         let home = tempfile::tempdir().unwrap();
         let env = fake_claude_env(home.path());
-        let daemon = TestDaemon::start_with_env(modules(), env.clone()).await;
+        let daemon = TestDaemon::start_with_env(modules, env.clone()).await;
         let watcher = daemon.connect_hello().await;
         let client = daemon.connect_hello().await;
         Self {

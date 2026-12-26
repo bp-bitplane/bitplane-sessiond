@@ -321,7 +321,7 @@ async fn an_old_claude_is_refused() {
             .await
             .err();
 
-        let Some(StartError::Failed(message)) = error else {
+        let Some(StartError::TooOld(message)) = error else {
             panic!("{error:?}");
         };
         assert!(message.contains("update Claude Code"), "{message}");
