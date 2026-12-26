@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::env::EnvMap;
 use crate::module::{
-    AgentLink, AgentLinkChanged, AgentTurnEnded, Availability, BoxFuture, Bus, Call, Events,
-    Launch, LaunchError, Module, ModuleContext,
+    AgentLink, AgentLinkChanged, AgentSetup, AgentTurnEnded, Availability, BoxFuture, Bus, Call,
+    Events, Launch, LaunchError, Module, ModuleContext,
 };
 use crate::process;
 use crate::session::{SessionClosed, SessionForeground};
@@ -130,10 +130,7 @@ struct Shared {
     adapter: Arc<dyn AgentAdapter>,
     events: Events,
     bus: Bus,
-    /// The kind's env: the daemon's with its `[agent.<kind>.env]`.
-    env: Arc<EnvMap>,
-    /// `[agent.<kind>] command`, when set.
-    command: Option<Result<PathBuf, String>>,
+    setup: AgentSetup,
     timing: Timing,
     exe: PathBuf,
     hooks_dir: PathBuf,
@@ -257,8 +254,7 @@ impl Module for Agents {
             adapter: self.adapter.clone(),
             events: context.events,
             bus: context.bus.clone(),
-            env: context.claude.env,
-            command: context.claude.command,
+            setup: context.claude,
             timing: self.timing,
             exe: self.exe.clone(),
             hooks_dir: context.dirs.runtime.join(HOOKS_DIR),
@@ -268,7 +264,10 @@ impl Module for Agents {
             stopped: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
         });
-        let initial = kind_status(shared.adapter.kind(), &shared.binary());
+        let initial = kind_status(
+            shared.adapter.kind(),
+            &binary(&*shared.adapter, &shared.setup),
+        );
         let mut state = shared.state.lock().unwrap();
         state.kinds.insert(initial.kind.clone(), initial);
         drop(state);
@@ -422,22 +421,14 @@ impl Shared {
         Ok(Launch {
             argv,
             env,
-            base: self.env.clone(),
+            base: self.setup.env.clone(),
         })
-    }
-
-    /// The `command` setting, else the kind's binary on its env's `PATH`.
-    fn binary(&self) -> Result<PathBuf, String> {
-        match &self.command {
-            Some(command) => command.clone(),
-            None => self.adapter.resolve(&self.env),
-        }
     }
 
     /// The kind's binary, if any, and its status; a status that changed is
     /// broadcast, as it holds for every session.
     fn resolve(&self) -> (Option<PathBuf>, AgentKindStatus) {
-        let resolved = self.binary();
+        let resolved = binary(&*self.adapter, &self.setup);
         let status = kind_status(self.adapter.kind(), &resolved);
         let mut state = self.state.lock().unwrap();
         if state.kinds.get(&status.kind) != Some(&status) {
@@ -856,6 +847,14 @@ fn sent_by(child: Option<u32>, message: &hook::Message) -> bool {
         return true;
     };
     parent == child || message.grandparent.or_else(|| process::parent(parent)) == Some(child)
+}
+
+/// The `command` setting, else the kind's binary on its env's `PATH`.
+pub fn binary(adapter: &dyn AgentAdapter, setup: &AgentSetup) -> Result<PathBuf, String> {
+    match &setup.command {
+        Some(command) => command.clone(),
+        None => adapter.resolve(&setup.env),
+    }
 }
 
 fn kind_status(kind: &str, resolved: &Result<PathBuf, String>) -> AgentKindStatus {

@@ -1,3 +1,4 @@
+pub mod adjutant;
 pub mod agent;
 pub mod autostart;
 pub mod build;

@@ -34,13 +34,13 @@ pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {
             }
         }
         let Some((adapter, binary, env, processes)) = shared.upgrade().map(|shared| {
-            let binary = shared.binary();
+            let binary = super::binary(&*shared.adapter, &shared.setup);
             let mut state = shared.state.lock().unwrap();
             state.last_probe = Some(Instant::now());
             (
                 shared.adapter.clone(),
                 binary,
-                shared.env.clone(),
+                shared.setup.env.clone(),
                 state
                     .terminals
                     .iter()
