@@ -24,9 +24,32 @@ use crate::settings::PARENT_SESSION_VARS;
 /// The only version this driver was tested with; older ones are refused.
 pub const MIN_VERSION: [u32; 3] = [2, 1, 358];
 
-/// The permission modes a user can pick. `bypassPermissions` is left out on
-/// purpose, though the user's own settings can still turn it on.
-pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan", "auto"];
+/// The permission modes a user can pick, in the order to offer them.
+/// `bypassPermissions` is left out on purpose, though the user's own settings
+/// can still turn it on.
+pub const PERMISSION_MODES: &[PermissionMode] = &[
+    // First, so that a stray Enter on a plan doesn't accept every edit.
+    PermissionMode {
+        value: "default",
+        label: "Ask",
+        offer_with: &[Approval::Plan],
+    },
+    PermissionMode {
+        value: "acceptEdits",
+        label: "Accept edits",
+        offer_with: &[Approval::Plan, Approval::Edit],
+    },
+    PermissionMode {
+        value: "plan",
+        label: "Plan",
+        offer_with: &[],
+    },
+    PermissionMode {
+        value: "auto",
+        label: "Auto",
+        offer_with: &[],
+    },
+];
 
 /// How many of the last stderr lines explain an exit.
 const STDERR_LINES: usize = 20;
@@ -130,6 +153,24 @@ pub struct Context {
 pub struct Options {
     pub models: Value,
     pub commands: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionMode {
+    /// As Claude names it.
+    pub value: &'static str,
+    /// What to call it for the user.
+    pub label: &'static str,
+    /// The approvals that can be given together with a switch to it.
+    pub offer_with: &'static [Approval],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Approval {
+    Plan,
+    Edit,
 }
 
 /// What becomes of a message of Claude's.
@@ -842,7 +883,7 @@ impl Shared {
 }
 
 fn is_offered(mode: &str) -> bool {
-    PERMISSION_MODES.contains(&mode)
+    PERMISSION_MODES.iter().any(|offered| offered.value == mode)
 }
 
 /// `binary` with an agent terminal's env and the driver's own on top.

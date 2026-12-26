@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use bitplane_protocol::agent::Agent;
@@ -190,9 +191,15 @@ pub struct ModuleContext {
     pub events: Events,
     pub bus: Bus,
     pub launchers: Launchers,
+    pub opened: OpenOrder,
     /// Root's job table, which the module's job kinds start jobs in.
     pub jobs: Arc<Jobs>,
 }
+
+/// Numbers what clients show as tabs in the order it was opened, whichever
+/// module runs it. Each module saves its own numbers.
+#[derive(Clone, Default)]
+pub struct OpenOrder(Arc<AtomicU32>);
 
 /// Broadcast events to every connection that completed `hello`.
 #[derive(Clone)]
@@ -282,6 +289,17 @@ impl Bus {
     }
 }
 
+impl OpenOrder {
+    pub fn next(&self) -> u32 {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Takes in a restored number: every later one is higher.
+    pub fn restored(&self, seq: u32) {
+        self.0.fetch_max(seq, Ordering::Relaxed);
+    }
+}
+
 impl Launchers {
     /// The first module's [`Module::launch`]; with none running `kind`,
     /// the session can't be launched.
@@ -347,6 +365,7 @@ impl Registry {
     ) -> std::io::Result<Self> {
         let bus = Bus(broadcast::channel(256).0);
         let launchers = Launchers::default();
+        let opened = OpenOrder::default();
         let mut availability: HashMap<&'static str, Availability> = modules
             .iter()
             .map(|module| (module.namespace(), module.probe(&env)))
@@ -369,6 +388,7 @@ impl Registry {
                     events: events.clone(),
                     bus: bus.clone(),
                     launchers: launchers.clone(),
+                    opened: opened.clone(),
                     jobs: jobs.clone(),
                 });
             }

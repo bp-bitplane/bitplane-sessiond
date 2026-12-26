@@ -251,8 +251,8 @@ async fn another_versions_sessions_are_adopted_when_its_daemon_is_not_running() 
         vec![
             json!([ours[0]["id"], 1]),
             json!([ours[1]["id"], 2]),
-            json!(["old-a", 3]),
-            json!(["old-b", 4]),
+            json!(["old-a", 4]),
+            json!(["old-b", 9]),
         ]
     );
     assert_eq!(listed[3]["size"], json!({ "cols": 100, "rows": 30 }));

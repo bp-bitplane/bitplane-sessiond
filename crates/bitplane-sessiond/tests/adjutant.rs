@@ -261,6 +261,19 @@ async fn call(client: &Client, method: &str, params: Value) -> Result<Value, Rpc
 }
 
 /// The module's own code of a refusal.
+/// Opens a terminal in the plane; its number.
+async fn terminal(fake: &Fake, client: &Client) -> u64 {
+    let root = json!({ "root": fake.path("plane") });
+    let opened = client.call("session.open", Some(root)).await.unwrap();
+    opened["session"]["seq"].as_u64().unwrap()
+}
+
+/// Watches the sessions; the oldest one.
+async fn watched(client: &Client) -> Value {
+    let listed = client.call("adjutant.watch", None).await.unwrap();
+    listed["sessions"][0].clone()
+}
+
 fn code(outcome: Result<Value, RpcError>) -> String {
     let data = outcome.expect_err("it must be refused").data.unwrap();
     assert_eq!(
@@ -340,6 +353,74 @@ async fn two_clients_see_the_same_conversation_and_only_its_messages_are_stored(
     assert_eq!(agent["tracking"], "module");
     assert_eq!(agent["session"], Value::Null);
     assert_eq!(agent["name"], "Say hello.");
+}
+
+#[tokio::test]
+async fn sessions_are_numbered_together_with_terminals_also_after_a_restart() {
+    let fake = Fake::new(TALKS);
+    let daemon = fake.daemon().await;
+    let client = daemon.connect_hello().await;
+    let first = terminal(&fake, &client).await;
+    fake.open(&client).await;
+    let last = terminal(&fake, &client).await;
+    let seq = watched(&client).await["seq"].as_u64().unwrap();
+    assert!(first < seq && seq < last, "{first} {seq} {last}");
+
+    let opened = client.call("adjutant.open", Some(fake.plane())).await;
+    let newest = opened.unwrap()["session"]["seq"].as_u64().unwrap();
+    assert!(newest > last);
+    drop(client);
+    let daemon = fake.restart(daemon).await;
+    let client = daemon.connect_hello().await;
+    assert_eq!(watched(&client).await["seq"], json!(seq));
+    assert!(terminal(&fake, &client).await > newest);
+}
+
+#[tokio::test]
+async fn a_session_was_last_active_when_its_turn_ended() {
+    let fake = Fake::new(TALKS);
+    let daemon = fake.daemon().await;
+    let mut client = daemon.connect_hello().await;
+    let id = fake.open(&client).await;
+    let opened = watched(&client).await;
+    assert_eq!(opened["lastActiveAt"], opened["createdAt"]);
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    say(&client, &id, "Hi").await.unwrap();
+    let busy = until_changed(&mut client, json!({ "state": "busy" })).await;
+    assert_eq!(busy["lastActiveAt"], opened["createdAt"]);
+    let idle = until_changed(&mut client, json!({ "state": "idle" })).await;
+    assert!(idle["lastActiveAt"].as_u64() > opened["createdAt"].as_u64());
+    drop(client);
+
+    let daemon = fake.restart(daemon).await;
+    let client = daemon.connect_hello().await;
+    assert_eq!(watched(&client).await["lastActiveAt"], idle["lastActiveAt"]);
+}
+
+#[tokio::test]
+async fn the_permission_modes_say_what_to_call_them_and_where_to_offer_them() {
+    let fake = Fake::new(TALKS);
+    let daemon = fake.daemon().await;
+    let client = daemon.connect_hello().await;
+    let id = fake.open(&client).await;
+    let mut attached = Attached::new(&daemon, &id, 0).await;
+    let options = loop {
+        assert!(attached.read(Duration::from_secs(10)).await);
+        let options = attached.others.iter().find(|e| e.0 == "adjutant.options");
+        if let Some((_, params)) = options {
+            break params.clone();
+        }
+    };
+    assert_eq!(
+        options["permissionModes"],
+        json!([
+            { "value": "default", "label": "Ask", "offerWith": ["plan"] },
+            { "value": "acceptEdits", "label": "Accept edits", "offerWith": ["plan", "edit"] },
+            { "value": "plan", "label": "Plan", "offerWith": [] },
+            { "value": "auto", "label": "Auto", "offerWith": [] },
+        ])
+    );
 }
 
 #[tokio::test]

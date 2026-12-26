@@ -28,7 +28,7 @@ use self::log::{Author, Log};
 use crate::env::EnvMap;
 use crate::module::{
     AgentSetup, Availability, BoxFuture, Call, Connection, Launchers, Module, ModuleContext,
-    absolute, params,
+    OpenOrder, absolute, params,
 };
 use crate::process::{ProcessId, end_tree};
 use crate::state_file::{Read, StateFile};
@@ -62,6 +62,7 @@ struct Shared {
     setup: AgentSetup,
     timing: Timing,
     launchers: Launchers,
+    opened: OpenOrder,
     state: Mutex<State>,
 }
 
@@ -100,6 +101,10 @@ struct Saved {
     used: bool,
     turn: bool,
     created_at: u64,
+    /// Its place among all tabs, terminals included.
+    seq: u32,
+    /// When it was opened or a turn last stopped being busy.
+    last_active_at: u64,
 }
 
 struct Conversation {
@@ -260,6 +265,7 @@ impl Module for Adjutant {
             setup: context.claude,
             timing: self.timing,
             launchers: context.launchers,
+            opened: context.opened,
             state: Mutex::default(),
         });
         shared.restore();
@@ -339,6 +345,7 @@ impl Shared {
         };
         let mut state = self.lock();
         for mut saved in saved {
+            self.opened.restored(saved.seq);
             let turnstile = Arc::new(tokio::sync::Mutex::new(()));
             if let Some(process) = saved.process.clone() {
                 let held = turnstile.clone().try_lock_owned().expect("just made");
@@ -436,6 +443,7 @@ impl Shared {
             let message = format!("couldn't create the conversation's file: {error}");
             Failure::Rpc(RpcError::new(RpcError::INTERNAL_ERROR, message))
         })?;
+        let now = job::now_millis();
         let saved = Saved {
             id: id.clone(),
             kind,
@@ -447,7 +455,9 @@ impl Shared {
             process: None,
             used: false,
             turn: false,
-            created_at: job::now_millis(),
+            created_at: now,
+            seq: self.opened.next(),
+            last_active_at: now,
         };
         let mut state = self.lock();
         if state.stopping {
@@ -841,6 +851,9 @@ impl Shared {
                 Fate::Dropped => {}
             },
             Event::Status(status) => {
+                if conversation.status.state == Doing::Busy && status.state != Doing::Busy {
+                    conversation.saved.last_active_at = job::now_millis();
+                }
                 conversation.saved.turn = status.in_turn;
                 conversation.saved.agent_session = status.agent_session.clone();
                 conversation.status = status;
@@ -1073,6 +1086,8 @@ impl Conversation {
             "root": saved.root,
             "name": saved.name,
             "createdAt": saved.created_at,
+            "seq": saved.seq,
+            "lastActiveAt": saved.last_active_at,
             "state": match status.state {
                 Doing::Idle => "idle",
                 Doing::Busy => "busy",

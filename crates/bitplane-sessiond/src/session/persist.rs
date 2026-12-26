@@ -109,7 +109,8 @@ pub fn restore(dirs: &Dirs, state_dir: &Path) -> Restored {
             if records.iter().any(|ours| ours.id == record.id) {
                 continue;
             }
-            next += 1;
+            // Kept where it can be: other modules number their tabs from the same order.
+            next = record.seq.max(next + 1);
             record.seq = next;
             records.push(record);
         }
