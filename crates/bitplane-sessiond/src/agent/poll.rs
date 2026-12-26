@@ -140,7 +140,7 @@ impl Shared {
                 continue;
             }
             let terminal = state.terminals.get(&session);
-            let child = terminal.and_then(|terminal| terminal.processes.shell);
+            let child = terminal.and_then(|terminal| terminal.processes.child);
             let vanished = tracked
                 .pid
                 .is_some_and(|pid| !child.is_some_and(|child| process::descends_from(pid, child)));
@@ -278,8 +278,8 @@ fn join(live: &[LiveAgent], processes: &HashMap<SessionId, Processes>) -> Joined
         }
         let session = processes.iter().find(|(_, processes)| {
             processes
-                .shell
-                .is_some_and(|shell| process::descends_from(entry.pid, shell))
+                .child
+                .is_some_and(|child| process::descends_from(entry.pid, child))
         });
         if let Some((session, _)) = session {
             joined.entry(session.clone()).or_default().push(index);

@@ -16,14 +16,14 @@ pub struct Pty {
     master: Box<dyn MasterPty + Send>,
     input: mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    shell_pid: Option<u32>,
+    child_pid: Option<u32>,
 }
 
 /// The terminal's foreground process group, as cc's busy check sees it.
 pub struct Foreground {
     pub name: Option<String>,
     pub group: u32,
-    /// The group is not the shell's.
+    /// The group is not the child's.
     pub busy: bool,
 }
 
@@ -37,7 +37,7 @@ pub struct Spawn<'a> {
     pub size: Size,
     /// Tags this PTY's output, so a restarted session's stream drops the old one's.
     pub generation: u64,
-    /// Gets the shell's output, then nothing once the PTY closes.
+    /// Gets the child's output, then nothing once the PTY closes.
     pub output: mpsc::Sender<Command>,
 }
 
@@ -67,7 +67,7 @@ impl Pty {
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let killer = child.clone_killer();
-        let shell_pid = child.process_id();
+        let child_pid = child.process_id();
 
         let (input, inputs) = mpsc::channel();
         let generation = spawn.generation;
@@ -84,7 +84,7 @@ impl Pty {
             master: pair.master,
             input,
             killer,
-            shell_pid,
+            child_pid,
         })
     }
 
@@ -94,14 +94,14 @@ impl Pty {
             name: process_name(leader),
             group: leader as u32,
             busy: self
-                .shell_pid
-                .is_some_and(|shell| shell as libc::pid_t != leader),
+                .child_pid
+                .is_some_and(|child| child as libc::pid_t != leader),
         })
     }
 
     /// The PTY child's: the shell, or an agent terminal's agent.
-    pub fn shell_pid(&self) -> Option<u32> {
-        self.shell_pid
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child_pid
     }
 
     /// Queues one INPUT frame; the writer thread writes it whole.
@@ -125,7 +125,7 @@ impl Pty {
         }
     }
 
-    /// SIGHUPs the shell.
+    /// SIGHUPs the child.
     pub fn hang_up(mut self) {
         let _ = self.killer.kill();
         std::thread::spawn(move || drop(self));

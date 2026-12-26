@@ -55,7 +55,7 @@ pub struct SessionClosed {
 pub struct SessionForeground {
     pub session: SessionId,
     /// The PTY child: the shell, or an agent terminal's agent.
-    pub shell: Option<u32>,
+    pub child: Option<u32>,
     pub group: Option<u32>,
     /// When the session was looked at.
     pub at: Instant,
@@ -388,7 +388,7 @@ impl Shared {
         Ok(Some((launch, cwd)))
     }
 
-    /// A session without a shell yet.
+    /// A session without a child yet.
     fn entry(self: &Arc<Self>, record: Record) -> Entry {
         let Record {
             id,
@@ -537,7 +537,7 @@ impl Shared {
         let weak = Arc::downgrade(self);
         let id = entry.info.id.clone();
         let root = PathBuf::from(&entry.info.root);
-        let child = match launched {
+        let command = match launched {
             Ok(None) => {
                 let shell = env::resolve_shell(entry.env.get("SHELL").map(String::as_str));
                 let argv = vec![shell.display().to_string(), "-l".into()];
@@ -557,7 +557,7 @@ impl Shared {
             Err(LaunchError::Refused(error)) => Err(error.message),
             Err(LaunchError::Failed(error)) => Err(error),
         };
-        let spawned = child.and_then(|(argv, env, cwd)| {
+        let spawned = command.and_then(|(argv, env, cwd)| {
             Pty::spawn(
                 Spawn {
                     argv: &argv,
@@ -580,7 +580,7 @@ impl Shared {
         };
         // Not left to the watch: an agent can start, work and quit within one
         // tick, and the registry is joined by the PTY child's pid.
-        let child_pid = entry.pty.as_ref().and_then(Pty::shell_pid);
+        let child_pid = entry.pty.as_ref().and_then(Pty::child_pid);
         self.foreground(&entry.info.id, child_pid, child_pid, Instant::now());
     }
 
@@ -768,9 +768,9 @@ impl Shared {
         }
         let session = attached.session.clone();
         if state.sessions.get(&session).is_none_or(|e| e.pty.is_none()) {
-            return Err((ErrorCode::SessionExited, "the shell has exited".into()));
+            return Err((ErrorCode::SessionExited, "the session has exited".into()));
         }
-        // Resized first, so the shell reads this input at the new size.
+        // Resized first, so the child reads this input at the new size.
         self.activity(&mut state, attachment);
         if let Some(pty) = state.sessions.get(&session).and_then(|e| e.pty.as_ref()) {
             pty.write(data);
@@ -803,10 +803,10 @@ impl Shared {
         self.changed(&entry.info);
     }
 
-    fn foreground(&self, id: &str, shell: Option<u32>, group: Option<u32>, at: Instant) {
+    fn foreground(&self, id: &str, child: Option<u32>, group: Option<u32>, at: Instant) {
         self.bus.publish(SessionForeground {
             session: id.to_string(),
-            shell,
+            child,
             group,
             at,
         });
@@ -934,7 +934,7 @@ fn watch(shared: &Weak<Shared>) {
                 continue;
             };
             let seen = Instant::now();
-            let shell = entry.pty.as_ref().and_then(Pty::shell_pid);
+            let child_pid = entry.pty.as_ref().and_then(Pty::child_pid);
             let (foreground, group) = entry
                 .pty
                 .as_ref()
@@ -945,7 +945,7 @@ fn watch(shared: &Weak<Shared>) {
                 entry.info.foreground = foreground;
                 shared.changed(&entry.info);
             }
-            shared.foreground(&id, shell, group, seen);
+            shared.foreground(&id, child_pid, group, seen);
         }
     }
 }
