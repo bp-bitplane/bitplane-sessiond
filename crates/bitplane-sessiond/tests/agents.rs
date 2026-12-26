@@ -987,6 +987,64 @@ async fn restore_resumes_the_agent_session_each_session_last_started() {
 }
 
 #[tokio::test]
+async fn the_session_carries_its_agent_link_and_announces_it_moving() {
+    let mut fixture = Fixture::start().await;
+    let (id, mut screen) = fixture.claude_terminal(json!({})).await;
+    fixture.say(&mut screen, "start a1 startup").await;
+    assert_eq!(fixture.linked(&id).await, Value::Null, "no turn yet");
+
+    fixture.say(&mut screen, "prompt").await;
+    fixture.link_announced(&id, "a1").await;
+    fixture.say(&mut screen, "start a2 clear").await;
+    assert_eq!(fixture.linked(&id).await, "a1", "a2 had no turn yet");
+    fixture.say(&mut screen, "prompt").await;
+    fixture.link_announced(&id, "a2").await;
+    assert_eq!(fixture.linked(&id).await, "a2");
+
+    fixture.say(&mut screen, "end prompt_input_exit").await;
+    fixture
+        .status_becomes(&id, json!({ "state": "exited", "code": 0 }))
+        .await;
+    assert_eq!(fixture.linked(&id).await, "a2");
+    let fixture = fixture.restart().await;
+    assert_eq!(fixture.linked(&id).await, "a2");
+}
+
+/// The other tab lists the agent, so only the link tells what a restart of
+/// this one resumes.
+#[tokio::test]
+async fn a_restored_exited_session_keeps_its_link_when_another_tab_has_the_agent() {
+    let mut fixture = Fixture::start().await;
+    let (exited, mut screen) = fixture.claude_terminal(json!({})).await;
+    fixture.say(&mut screen, "start a1 startup").await;
+    fixture.say(&mut screen, "stop").await;
+    fixture.say(&mut screen, "end prompt_input_exit").await;
+    fixture
+        .status_becomes(&exited, json!({ "state": "exited", "code": 0 }))
+        .await;
+    let other = open(
+        &fixture.client,
+        json!({ "root": fixture.root.path(), "agent": { "kind": "claude", "resume": "a1" } }),
+    )
+    .await["id"]
+        .clone();
+    loop {
+        let agent = fixture.changed().await;
+        if agent["session"] == other && agent["state"] == json!({ "kind": "idle" }) {
+            break;
+        }
+    }
+
+    let fixture = fixture.restart().await;
+
+    let listed = fixture.list().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["session"], other);
+    assert_eq!(fixture.linked(&exited).await, "a1");
+    assert_eq!(fixture.linked(other.as_str().unwrap()).await, "a1");
+}
+
+#[tokio::test]
 async fn a_finished_turn_marks_the_session_active_and_a_restore_keeps_it() {
     let mut fixture = Fixture::start().await;
     let (id, mut screen) = fixture.claude_terminal(json!({})).await;
@@ -1614,6 +1672,21 @@ impl Fixture {
         self.session_info(id).await["lastActiveAt"]
             .as_u64()
             .unwrap()
+    }
+
+    async fn linked(&self, id: &str) -> Value {
+        self.session_info(id).await["agent"]["agentSession"].clone()
+    }
+
+    /// Waits for a `session.changed` with the link on `agent_session`.
+    async fn link_announced(&mut self, id: &str, agent_session: &str) {
+        loop {
+            let changed = next_event(&mut self.watcher, "session.changed").await;
+            let session = &changed["session"];
+            if session["id"] == id && session["agent"]["agentSession"] == agent_session {
+                return;
+            }
+        }
     }
 
     async fn status_becomes(&self, id: &str, status: Value) {

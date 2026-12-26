@@ -360,7 +360,7 @@ impl Shared {
     }
 
     fn restored_exited(&self, entry: &Entry) {
-        let Some(SessionAgent { kind }) = &entry.info.agent else {
+        let Some(SessionAgent { kind, .. }) = &entry.info.agent else {
             return;
         };
         let id = &entry.info.id;
@@ -373,7 +373,7 @@ impl Shared {
     /// link resumed in the link's cwd, else in the cwd it was opened with,
     /// else in the root. `None` for a regular terminal.
     fn launch(&self, entry: &Entry) -> Result<Option<(Launch, PathBuf)>, LaunchError> {
-        let Some(SessionAgent { kind }) = &entry.info.agent else {
+        let Some(SessionAgent { kind, .. }) = &entry.info.agent else {
             return Ok(None);
         };
         let id = &entry.info.id;
@@ -418,7 +418,10 @@ impl Shared {
                 name,
                 title: None,
                 foreground: None,
-                agent: agent_kind.map(|kind| SessionAgent { kind }),
+                agent: agent_kind.map(|kind| SessionAgent {
+                    kind,
+                    agent_session: agent.as_ref().map(|link| link.agent_session.clone()),
+                }),
                 status: SessionStatus::Running,
                 root_gone: false,
                 size,
@@ -812,6 +815,25 @@ impl Shared {
         });
     }
 
+    /// Brings every session's agent link up to date.
+    fn relink(&self) {
+        let mut state = self.state.lock().unwrap();
+        for entry in state.sessions.values_mut() {
+            let Some(agent) = &mut entry.info.agent else {
+                continue;
+            };
+            let link = self
+                .launchers
+                .agent_link(&entry.info.id, entry.agent.as_ref())
+                .map(|link| link.agent_session);
+            if agent.agent_session != link {
+                agent.agent_session = link;
+                self.changed(&entry.info);
+            }
+        }
+        self.persist.touch();
+    }
+
     fn active(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.sessions.get_mut(id) else {
@@ -880,8 +902,8 @@ fn save(shared: &Weak<Shared>) {
     }
 }
 
-/// Saves the sessions whenever another module changed an agent link, and
-/// marks a session active when its agent finished a turn.
+/// Updates and saves the sessions whenever another module changed an agent
+/// link, and marks a session active when its agent finished a turn.
 fn follow_links(
     mut messages: tokio::sync::broadcast::Receiver<Arc<dyn std::any::Any + Send + Sync>>,
     shared: &Weak<Shared>,
@@ -900,10 +922,10 @@ fn follow_links(
                 if let Some(ended) = message.downcast_ref::<AgentTurnEnded>() {
                     shared.active(&ended.session);
                 } else if message.is::<AgentLinkChanged>() {
-                    shared.persist.touch();
+                    shared.relink();
                 }
             }
-            None => shared.persist.touch(),
+            None => shared.relink(),
         }
     }
 }
