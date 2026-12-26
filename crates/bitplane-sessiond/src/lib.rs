@@ -1,3 +1,4 @@
+pub mod adjutant;
 pub mod agent;
 pub mod autostart;
 pub mod build;
@@ -16,6 +17,7 @@ pub mod paths;
 pub mod pidfile;
 pub mod plane;
 pub mod probe;
+pub mod process;
 pub mod server;
 pub mod session;
 pub mod settings;

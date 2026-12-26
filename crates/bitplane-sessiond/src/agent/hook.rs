@@ -11,8 +11,9 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixListener;
 
-use super::{HOOK_SOCKET_VAR, HOOK_TOKEN_VAR, SESSION_VAR, process};
+use super::{HOOK_SOCKET_VAR, HOOK_TOKEN_VAR, SESSION_VAR};
 use crate::probe::read_within;
+use crate::process;
 
 /// The forwarder's whole budget, well inside the 1.5 s Claude Code gives
 /// every `SessionEnd` hook together.

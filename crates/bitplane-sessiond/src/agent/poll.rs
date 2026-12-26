@@ -11,8 +11,9 @@ use bitplane_protocol::agent::{Agent, AgentState, Tracking};
 use bitplane_protocol::session::SessionId;
 use tokio::sync::Notify;
 
-use super::{LiveAgent, Processes, Shared, State, Terminal, process};
+use super::{LiveAgent, Processes, Shared, State, Terminal};
 use crate::module::AgentLink;
+use crate::process;
 
 /// Probes whenever [`Shared::next_probe`] says so, until the module is gone.
 pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {
@@ -33,13 +34,13 @@ pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {
             }
         }
         let Some((adapter, binary, env, processes)) = shared.upgrade().map(|shared| {
-            let binary = shared.binary();
+            let binary = super::binary(&*shared.adapter, &shared.setup);
             let mut state = shared.state.lock().unwrap();
             state.last_probe = Some(Instant::now());
             (
                 shared.adapter.clone(),
                 binary,
-                shared.env.clone(),
+                shared.setup.env.clone(),
                 state
                     .terminals
                     .iter()
