@@ -3,6 +3,7 @@ use std::os::fd::{AsFd, FromRawFd};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bitplane_sessiond::adjutant::{self, Adjutant};
 use bitplane_sessiond::agent::{Agents, hook};
 use bitplane_sessiond::autostart::{Launch, connect_or_start};
 use bitplane_sessiond::client::Client;
@@ -284,6 +285,8 @@ async fn serve_daemon(
     };
     let lifeline = lifeline_fd.map(lifeline_eof);
     let on_ready = ready_fd.map(ready_signal);
+    // Every version of the instance shares it, so it isn't in the state dir.
+    let adjutant_dir = dirs.state.with_file_name(adjutant::DIR);
     let config = Config {
         dirs,
         listener: activated_listener(),
@@ -294,6 +297,7 @@ async fn serve_daemon(
             Fs::module(),
             Git::module(),
             Plane::module(),
+            Adjutant::module(adjutant_dir),
         ],
         env: None,
         settings: layout.settings(&instance),

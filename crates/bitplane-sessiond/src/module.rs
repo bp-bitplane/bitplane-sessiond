@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use bitplane_protocol::agent::Agent;
 use bitplane_protocol::job::JobClient;
 use bitplane_protocol::{Capability, ErrorCode, Frame, Id, Notification, Response, RpcError};
 use serde::de::DeserializeOwned;
@@ -75,6 +76,13 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// Another module runs `agent` in no terminal, or released it when it has
+    /// no `run_by`.
+    fn agent_changed(&self, _agent: Agent) {}
+
+    /// An agent another module reported is gone, with nothing to resume.
+    fn agent_removed(&self, _agent_session: &str) {}
+
     fn handle(&self, call: Call) -> BoxFuture<'_, Result<Value, RpcError>>;
 
     /// An INPUT frame for one of this module's attachments.
@@ -90,6 +98,11 @@ pub trait Module: Send + Sync + 'static {
 
     /// Then end the processes the module owns.
     fn terminate(&self, _restore: bool) {}
+
+    /// Last, what takes a while; the daemon exits once every module is done.
+    fn finish(&self, _restore: bool) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 pub struct Call {
@@ -178,9 +191,15 @@ pub struct ModuleContext {
     pub events: Events,
     pub bus: Bus,
     pub launchers: Launchers,
+    pub opened: OpenOrder,
     /// Root's job table, which the module's job kinds start jobs in.
     pub jobs: Arc<Jobs>,
 }
+
+/// Numbers what clients show as tabs in the order it was opened, whichever
+/// module runs it. Each module saves its own numbers.
+#[derive(Clone, Default)]
+pub struct OpenOrder(Arc<AtomicU32>);
 
 /// Broadcast events to every connection that completed `hello`.
 #[derive(Clone)]
@@ -190,8 +209,8 @@ pub struct Events(pub(crate) broadcast::Sender<Notification>);
 #[derive(Clone)]
 pub struct Bus(pub(crate) broadcast::Sender<Arc<dyn Any + Send + Sync>>);
 
-/// Every available module, for what sessions get from them:
-/// [`Module::launch`] and [`Module::agent_link`]. Set before any `ready`;
+/// Every available module, for what sessions get from them, such as
+/// [`Module::launch`], and for reporting agents to them. Set before any `ready`;
 /// weak, as the modules hold it.
 #[derive(Clone, Default)]
 pub struct Launchers(Arc<OnceLock<Vec<Weak<dyn Module>>>>);
@@ -202,7 +221,7 @@ const FRAME_OWNER: &str = "session";
 pub struct Registry {
     entries: Vec<Entry>,
     jobs: Arc<Jobs>,
-    shut_down: AtomicBool,
+    shut_down: tokio::sync::OnceCell<()>,
 }
 
 struct Entry {
@@ -228,7 +247,28 @@ impl Reply {
             Ok(result) => Response::ok(id, result),
             Err(error) => Response::err(Some(id), error),
         };
-        let bytes = serde_json::to_vec(&response).expect("protocol messages serialize");
+        self.write(&response);
+    }
+
+    /// Refuses with an error of an extension's own. Clients drop a code they
+    /// don't know, so the real one is in the detail.
+    pub fn refuse(&self, extension: &str, code: &str, message: &str) {
+        let Some(id) = self.id.lock().unwrap().take() else {
+            return;
+        };
+        self.write(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": RpcError::SERVER_ERROR,
+                "message": message,
+                "data": { "code": extension, "detail": { "code": code } },
+            },
+        }));
+    }
+
+    fn write(&self, response: &impl Serialize) {
+        let bytes = serde_json::to_vec(response).expect("protocol messages serialize");
         let _ = self.frames.send(Frame::Json(bytes));
     }
 }
@@ -246,6 +286,17 @@ impl Bus {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<dyn Any + Send + Sync>> {
         self.0.subscribe()
+    }
+}
+
+impl OpenOrder {
+    pub fn next(&self) -> u32 {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Takes in a restored number: every later one is higher.
+    pub fn restored(&self, seq: u32) {
+        self.0.fetch_max(seq, Ordering::Relaxed);
     }
 }
 
@@ -284,6 +335,20 @@ impl Launchers {
             .find_map(|module| module.agent_cwd(kind, agent_session))
     }
 
+    /// Every module's [`Module::agent_changed`].
+    pub fn agent_changed(&self, agent: &Agent) {
+        for module in self.modules() {
+            module.agent_changed(agent.clone());
+        }
+    }
+
+    /// Every module's [`Module::agent_removed`].
+    pub fn agent_removed(&self, agent_session: &str) {
+        for module in self.modules() {
+            module.agent_removed(agent_session);
+        }
+    }
+
     fn modules(&self) -> impl Iterator<Item = Arc<dyn Module>> + '_ {
         self.0.get().into_iter().flatten().filter_map(Weak::upgrade)
     }
@@ -300,6 +365,7 @@ impl Registry {
     ) -> std::io::Result<Self> {
         let bus = Bus(broadcast::channel(256).0);
         let launchers = Launchers::default();
+        let opened = OpenOrder::default();
         let mut availability: HashMap<&'static str, Availability> = modules
             .iter()
             .map(|module| (module.namespace(), module.probe(&env)))
@@ -322,6 +388,7 @@ impl Registry {
                     events: events.clone(),
                     bus: bus.clone(),
                     launchers: launchers.clone(),
+                    opened: opened.clone(),
                     jobs: jobs.clone(),
                 });
             }
@@ -414,13 +481,16 @@ impl Registry {
     }
 
     /// Every available module's [`Module::shutdown`], then every one's
-    /// [`Module::terminate`], once, and the job table's last save; later
-    /// calls do nothing. Sessions persist the agent links before the agent
+    /// [`Module::terminate`] and [`Module::finish`], once, and the job table's
+    /// last save; a later call only waits for the first. Sessions persist the agent links before the agent
     /// module stops taking hooks, and only then are the PTYs hung up.
-    pub fn shutdown(&self, restore: bool) {
-        if self.shut_down.swap(true, Ordering::SeqCst) {
-            return;
-        }
+    pub async fn shutdown(&self, restore: bool) {
+        self.shut_down
+            .get_or_init(|| self.shut_down_modules(restore))
+            .await;
+    }
+
+    async fn shut_down_modules(&self, restore: bool) {
         let available = || {
             self.entries
                 .iter()
@@ -431,6 +501,9 @@ impl Registry {
         }
         for entry in available() {
             entry.module.terminate(restore);
+        }
+        for entry in available() {
+            entry.module.finish(restore).await;
         }
         self.jobs.close();
     }

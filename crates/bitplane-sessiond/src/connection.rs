@@ -82,7 +82,7 @@ pub async fn serve_connection(stream: UnixStream, id: u64, shared: Arc<Shared>) 
                             .wait_for(|closed| *closed)
                             .await;
                         tracing::info!(restore, "shutting down on request");
-                        shared.registry.shutdown(restore);
+                        shared.registry.shutdown(restore).await;
                         if let Some(id) = id {
                             send(&connection, &Response::ok(id, json!({})));
                         }

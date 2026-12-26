@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 use crate::env::{self, EnvMap};
 use crate::module::{
     AgentLink, AgentLinkChanged, AgentTurnEnded, Availability, BoxFuture, Bus, Call, Connection,
-    Events, Launch, LaunchError, Launchers, Module, ModuleContext, params,
+    Events, Launch, LaunchError, Launchers, Module, ModuleContext, OpenOrder, params,
 };
 
 use self::persist::{Persist, Record};
@@ -71,13 +71,13 @@ struct Shared {
     events: Events,
     bus: Bus,
     launchers: Launchers,
+    opened: OpenOrder,
     state: Mutex<State>,
     persist: Persist,
 }
 
 #[derive(Default)]
 struct State {
-    next_seq: u32,
     next_attachment: AttachmentId,
     sessions: BTreeMap<SessionId, Entry>,
     attachments: HashMap<AttachmentId, Attached>,
@@ -141,6 +141,7 @@ impl Module for Sessions {
             events: context.events,
             bus: context.bus,
             launchers: context.launchers,
+            opened: context.opened,
             state: Mutex::new(State::default()),
             persist: Persist::new(restored.file),
         });
@@ -298,7 +299,7 @@ impl Shared {
         let mut state = self.state.lock().unwrap();
         let mut entry = self.entry(Record {
             id: uuid::Uuid::new_v4().to_string(),
-            seq: state.next_seq + 1,
+            seq: self.opened.next(),
             root: params.root,
             plane: params.plane,
             name: user_name(params.name),
@@ -314,7 +315,6 @@ impl Shared {
             Err(LaunchError::Refused(error)) => return Err(error),
             launched => launched,
         };
-        state.next_seq += 1;
         self.spawn(&mut entry, launched);
         let info = entry.info.clone();
         state.sessions.insert(info.id.clone(), entry);
@@ -328,7 +328,7 @@ impl Shared {
     fn restore(self: &Arc<Self>, records: Vec<Record>) {
         let mut state = self.state.lock().unwrap();
         for record in records {
-            state.next_seq = state.next_seq.max(record.seq);
+            self.opened.restored(record.seq);
             let mut entry = self.entry(record);
             if let Some(code) = entry.exited {
                 entry.info.status = SessionStatus::Exited { code };

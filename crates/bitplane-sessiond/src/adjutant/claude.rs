@@ -9,6 +9,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use bitplane_protocol::agent::AgentError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -23,9 +24,32 @@ use crate::settings::PARENT_SESSION_VARS;
 /// The only version this driver was tested with; older ones are refused.
 pub const MIN_VERSION: [u32; 3] = [2, 1, 358];
 
-/// The permission modes a user can pick. `bypassPermissions` is left out on
-/// purpose, though the user's own settings can still turn it on.
-pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan", "auto"];
+/// The permission modes a user can pick, in the order to offer them.
+/// `bypassPermissions` is left out on purpose, though the user's own settings
+/// can still turn it on.
+pub const PERMISSION_MODES: &[PermissionMode] = &[
+    // First, so that a stray Enter on a plan doesn't accept every edit.
+    PermissionMode {
+        value: "default",
+        label: "Ask",
+        offer_with: &[Approval::Plan],
+    },
+    PermissionMode {
+        value: "acceptEdits",
+        label: "Accept edits",
+        offer_with: &[Approval::Plan, Approval::Edit],
+    },
+    PermissionMode {
+        value: "plan",
+        label: "Plan",
+        offer_with: &[],
+    },
+    PermissionMode {
+        value: "auto",
+        label: "Auto",
+        offer_with: &[],
+    },
+];
 
 /// How many of the last stderr lines explain an exit.
 const STDERR_LINES: usize = 20;
@@ -59,7 +83,6 @@ pub struct Claude {
     shared: Arc<Shared>,
     process: ProcessId,
     version: String,
-    options: Options,
     exited: watch::Receiver<bool>,
     timing: Timing,
 }
@@ -77,6 +100,8 @@ pub enum Event {
     /// A line on stderr, such as that the folder isn't trusted and its allow
     /// rules are ignored, or why Claude didn't take the stored settings.
     Notice(String),
+    /// What there is to choose from, whenever Claude reports it.
+    Options(Options),
     Exited(Exit),
 }
 
@@ -99,6 +124,12 @@ pub struct Status {
     pub agent_session: String,
     /// As of the end of the last turn.
     pub context: Option<Context>,
+    /// A turn runs. It can wait without one, for the approval of background work.
+    pub in_turn: bool,
+    /// While waiting: all it waits for is answers to questions.
+    pub question: bool,
+    /// The API error the last turn ended on.
+    pub last_error: Option<AgentError>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,17 +142,45 @@ pub enum State {
 }
 
 /// In tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Context {
     pub used: u64,
     pub max: u64,
 }
 
 /// What Claude lets the user choose from, in Claude's own form.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Options {
     pub models: Value,
     pub commands: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionMode {
+    /// As Claude names it.
+    pub value: &'static str,
+    /// What to call it for the user.
+    pub label: &'static str,
+    /// The approvals that can be given together with a switch to it.
+    pub offer_with: &'static [Approval],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Approval {
+    Plan,
+    Edit,
+}
+
+/// What becomes of a message of Claude's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Stored,
+    /// Only for who is watching: the text comes again, whole, in a message.
+    Live,
+    /// Says nothing about the conversation.
+    Dropped,
 }
 
 /// By the agent session id.
@@ -132,13 +191,17 @@ pub enum Conversation {
     Resume(String),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     /// `None` is what Claude's own settings say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// `None` is what Claude's own settings say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// `None` leaves it: Claude can't go back to what its settings say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
 }
 
@@ -165,6 +228,8 @@ pub enum Answer {
 pub enum StartError {
     /// Claude no longer has the conversation to resume.
     NoConversation,
+    /// Older than [`MIN_VERSION`].
+    TooOld(String),
     Failed(String),
 }
 
@@ -222,6 +287,7 @@ struct Shared {
 struct Inner {
     /// As last sent.
     status: Status,
+    options: Options,
     /// Claude's own word on whether it works.
     running: bool,
     /// A message Claude hasn't taken up yet, by its id. Until then an `idle`
@@ -243,8 +309,8 @@ struct Ask {
 }
 
 impl Claude {
-    /// Starts `claude` in `cwd` and waits until it is ready for a message. Run
-    /// it to its end: dropped halfway, it leaves a process nobody ends.
+    /// [`Claude::spawn`], then [`Claude::ready`]. Run it to its end: dropped
+    /// halfway, it leaves a process nobody ends.
     pub async fn start(
         setup: &AgentSetup,
         cwd: &Path,
@@ -252,11 +318,25 @@ impl Claude {
         settings: &Settings,
         timing: Timing,
     ) -> Result<(Self, Events), StartError> {
+        let (claude, events) = Self::spawn(setup, cwd, conversation, timing).await?;
+        claude.ready(settings).await?;
+        Ok((claude, events))
+    }
+
+    /// Starts `claude` in `cwd`. Nothing but [`Claude::ready`] and
+    /// [`Claude::end`] may be called on it until it is ready.
+    pub async fn spawn(
+        setup: &AgentSetup,
+        cwd: &Path,
+        conversation: Conversation,
+        timing: Timing,
+    ) -> Result<(Self, Events), StartError> {
         let binary = agent::binary(&ClaudeAdapter, setup).map_err(StartError::Failed)?;
         let version = tokio::time::timeout(timing.start, version(&binary, setup))
             .await
-            .unwrap_or_else(|_| Err("claude --version did not answer".into()))
-            .map_err(StartError::Failed)?;
+            .unwrap_or_else(|_| {
+                Err(StartError::Failed("claude --version did not answer".into()))
+            })?;
 
         let (flag, agent_session) = match conversation {
             Conversation::New(id) => ("--session-id", id),
@@ -295,33 +375,39 @@ impl Claude {
             return Err(shared.start_error("it exited at once"));
         };
 
-        let mut claude = Self {
+        let claude = Self {
             shared,
             process,
             version,
-            options: Options::default(),
             exited,
             timing,
         };
-        let ready = tokio::time::timeout(timing.start, claude.get_ready(settings)).await;
+        Ok((claude, receiver))
+    }
+
+    /// Waits until it takes a message; one that doesn't get there is ended.
+    pub async fn ready(&self, settings: &Settings) -> Result<(), StartError> {
+        let ready = tokio::time::timeout(self.timing.start, self.get_ready(settings)).await;
         match ready.unwrap_or_else(|_| Err("it did not get ready in time".into())) {
-            Ok(()) => Ok((claude, receiver)),
+            Ok(()) => Ok(()),
             Err(error) => {
-                let error = claude.shared.start_error(&error);
-                claude.end().await;
+                let error = self.shared.start_error(&error);
+                self.end().await;
                 Err(error)
             }
         }
     }
 
-    async fn get_ready(&mut self, settings: &Settings) -> Result<(), String> {
+    async fn get_ready(&self, settings: &Settings) -> Result<(), String> {
         // Lets background sub-agents live on when a turn is stopped.
         let initialize = json!({ "subtype": "initialize", "perTaskStopAffordance": true });
         let mut ready = self.shared.request(initialize).await?;
-        self.options = Options {
+        let options = Options {
             models: ready["models"].take(),
             commands: ready["commands"].take(),
         };
+        self.shared.lock().options = options.clone();
+        let _ = self.shared.events.send(Event::Options(options));
         let mode = ready["current_permission_mode"].as_str().map(String::from);
         self.shared
             .update(|inner| inner.status.permission_mode = mode);
@@ -343,8 +429,28 @@ impl Claude {
         &self.version
     }
 
-    pub fn options(&self) -> &Options {
-        &self.options
+    pub fn options(&self) -> Options {
+        self.shared.lock().options.clone()
+    }
+
+    pub fn in_turn(&self) -> bool {
+        self.shared.lock().in_turn()
+    }
+
+    /// Whether `text` is a command that would move Claude to another
+    /// conversation: `/clear`, or what else Claude calls it.
+    pub fn refuses(&self, text: &str) -> bool {
+        let word = text.split_whitespace().next().unwrap_or_default();
+        let Some(name) = word.strip_prefix('/') else {
+            return false;
+        };
+        let options = self.options();
+        let commands = options.commands.as_array().into_iter().flatten();
+        let mut aliases = commands
+            .filter(|command| command["name"] == "clear")
+            .filter_map(|command| command["aliases"].as_array())
+            .flatten();
+        name == "clear" || aliases.any(|alias| alias == name)
     }
 
     /// Starts a turn with `text`. Claude repeats the message with `id` as its
@@ -366,6 +472,7 @@ impl Claude {
             "message": { "role": "user", "content": text },
         }));
         inner.pending = Some(id.into());
+        inner.status.last_error = None;
         self.shared.publish(&mut inner);
         Ok(())
     }
@@ -414,7 +521,7 @@ impl Claude {
 
     async fn set_effort(&self, effort: Option<&str>) -> Result<(), String> {
         // Claude accepts one it doesn't know without a word.
-        if let Some(effort) = effort.filter(|effort| !self.options.has_effort(effort)) {
+        if let Some(effort) = effort.filter(|effort| !self.options().has_effort(effort)) {
             return Err(format!("Claude has no effort level {effort:?}"));
         }
         let settings = json!({ "effortLevel": effort });
@@ -449,12 +556,43 @@ impl Claude {
 }
 
 impl Options {
-    fn has_effort(&self, effort: &str) -> bool {
+    /// The effort levels of all models together.
+    pub fn efforts(&self) -> Vec<String> {
+        let mut efforts = Vec::new();
         let models = self.models.as_array().into_iter().flatten();
-        models
+        let levels = models
             .filter_map(|model| model["supportedEffortLevels"].as_array())
             .flatten()
-            .any(|level| level == effort)
+            .filter_map(Value::as_str);
+        for level in levels {
+            if !efforts.iter().any(|known| known == level) {
+                efforts.push(level.to_string());
+            }
+        }
+        efforts
+    }
+
+    fn has_effort(&self, effort: &str) -> bool {
+        self.efforts().iter().any(|level| level == effort)
+    }
+}
+
+/// Only known noise is dropped, so a new kind of message is stored.
+pub fn fate(message: &Value) -> Fate {
+    match (message["type"].as_str(), message["subtype"].as_str()) {
+        (Some("stream_event"), _) => {
+            let delta = &message["event"]["delta"];
+            let text = delta["text"].is_string() || delta["thinking"].is_string();
+            // A sub-agent's own text is shown nowhere.
+            if text && message["parent_tool_use_id"].is_null() {
+                Fate::Live
+            } else {
+                Fate::Dropped
+            }
+        }
+        (Some("command_lifecycle" | "rate_limit_event"), _)
+        | (Some("system"), Some("init" | "commands_changed" | "thinking_tokens")) => Fate::Dropped,
+        _ => Fate::Stored,
     }
 }
 
@@ -563,6 +701,9 @@ impl Shared {
 
     fn publish(&self, inner: &mut Inner) {
         inner.status.state = inner.state();
+        inner.status.in_turn = inner.in_turn();
+        inner.status.question =
+            !inner.asks.is_empty() && inner.asks.values().all(|ask| ask.question);
         // Sent under the lock, so that the last one sent is the current one.
         let _ = self.events.send(Event::Status(inner.status.clone()));
     }
@@ -639,7 +780,8 @@ impl Shared {
         let before = inner.status.clone();
         self.observe(&mut inner, &message);
         let _ = self.events.send(Event::Message(message));
-        if inner.state() != before.state || inner.status != before {
+        let turned = inner.in_turn() != before.in_turn;
+        if turned || inner.state() != before.state || inner.status != before {
             self.publish(&mut inner);
         }
         if was_in_turn && !inner.in_turn() {
@@ -662,6 +804,23 @@ impl Shared {
                 }
                 if let (Some("init"), Some(id)) = (subtype, text("session_id")) {
                     inner.status.agent_session = id.into();
+                }
+            }
+            (Some("system"), Some("commands_changed")) if message["commands"].is_array() => {
+                inner.options.commands = message["commands"].clone();
+                let _ = self.events.send(Event::Options(inner.options.clone()));
+            }
+            (Some("assistant"), _) => {
+                if let Some(error) = text("error") {
+                    let content = message["message"]["content"].as_array();
+                    inner.status.last_error = Some(AgentError {
+                        error: error.into(),
+                        message: content
+                            .and_then(|blocks| {
+                                blocks.iter().find_map(|block| block["text"].as_str())
+                            })
+                            .map(String::from),
+                    });
                 }
             }
             (Some("command_lifecycle"), _) => {
@@ -724,7 +883,7 @@ impl Shared {
 }
 
 fn is_offered(mode: &str) -> bool {
-    PERMISSION_MODES.contains(&mode)
+    PERMISSION_MODES.iter().any(|offered| offered.value == mode)
 }
 
 /// `binary` with an agent terminal's env and the driver's own on top.
@@ -739,26 +898,28 @@ fn command(binary: &Path, setup: &AgentSetup) -> Command {
 }
 
 /// The version of `binary`, if it is new enough.
-async fn version(binary: &Path, setup: &AgentSetup) -> Result<String, String> {
+async fn version(binary: &Path, setup: &AgentSetup) -> Result<String, StartError> {
     let output = command(binary, setup)
         .arg("--version")
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|error| format!("couldn't start claude: {error}"))?;
+        .map_err(|error| StartError::Failed(format!("couldn't start claude: {error}")))?;
     let output = String::from_utf8_lossy(&output.stdout);
     let version = output.split_whitespace().next().unwrap_or_default();
     let mut numbers = version.split('.').map(|part| part.parse::<u32>().ok());
     let parsed = [(); 3].map(|()| numbers.next().flatten());
     let [Some(major), Some(minor), Some(patch)] = parsed else {
-        return Err("claude --version printed no version".into());
+        return Err(StartError::Failed(
+            "claude --version printed no version".into(),
+        ));
     };
     if [major, minor, patch] < MIN_VERSION {
         let [major, minor, patch] = MIN_VERSION;
-        return Err(format!(
+        return Err(StartError::TooOld(format!(
             "update Claude Code: this is {version}, and {major}.{minor}.{patch} or newer is needed"
-        ));
+        )));
     }
     Ok(version.into())
 }
