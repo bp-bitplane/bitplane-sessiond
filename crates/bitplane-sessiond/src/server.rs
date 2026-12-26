@@ -168,8 +168,8 @@ pub async fn serve(config: Config, shutdown: impl Future<Output = ()>) -> Result
             () = shared.stop.notified() => break,
         }
     }
-    // A no-op after `daemon.shutdown`, which already shut the modules down.
-    shared.registry.shutdown(true);
+    // After `daemon.shutdown`, which shuts the modules down, it only waits for that.
+    shared.registry.shutdown(true).await;
     if bound_here && listener.is_some() {
         let _ = std::fs::remove_file(&socket);
     }

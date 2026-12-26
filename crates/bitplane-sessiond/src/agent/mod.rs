@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bitplane_protocol::agent::{
-    Agent, AgentError, AgentKindStatus, AgentListResult, AgentRef, AgentResult, AgentSessionId,
-    AgentState, Tracking, WaitingReason,
+    Agent, AgentError, AgentKindStatus, AgentListResult, AgentRef, AgentResult, AgentRunBy,
+    AgentSessionId, AgentState, Tracking, WaitingReason,
 };
 use bitplane_protocol::session::SessionId;
 use bitplane_protocol::{ErrorCode, RpcError, method};
@@ -324,6 +324,18 @@ impl Module for Agents {
             .map(|tracked| tracked.agent.cwd.clone())
     }
 
+    fn agent_changed(&self, agent: Agent) {
+        if let Some(shared) = self.shared.get() {
+            shared.module_agent(agent);
+        }
+    }
+
+    fn agent_removed(&self, agent_session: &str) {
+        if let Some(shared) = self.shared.get() {
+            shared.module_agent_removed(agent_session);
+        }
+    }
+
     fn handle(&self, call: Call) -> BoxFuture<'_, Result<Value, RpcError>> {
         Box::pin(async move {
             let shared = self.shared();
@@ -355,6 +367,18 @@ impl Module for Agents {
             task.abort();
         }
         let _ = std::fs::remove_file(&shared.hook_socket);
+    }
+}
+
+impl State {
+    /// The module that has `agent_session` open, if one has.
+    fn run_by(&self, agent_session: &str) -> Option<&AgentRunBy> {
+        self.agents
+            .iter()
+            .find(|tracked| tracked.agent.agent_session == agent_session)?
+            .agent
+            .run_by
+            .as_ref()
     }
 }
 
@@ -440,7 +464,7 @@ impl Shared {
     }
 
     /// Refuses resuming `link` in `session`: an id that isn't one, or an
-    /// agent session running or resuming in another session.
+    /// agent session running or resuming in another session or open in a module.
     fn check_resume(&self, session: &str, link: &AgentLink) -> Result<(), RpcError> {
         let id = &link.agent_session;
         // An argument after `--resume`; a leading `-` would read as an option.
@@ -456,6 +480,13 @@ impl Shared {
             ));
         }
         let state = self.state.lock().unwrap();
+        if let Some(AgentRunBy { module, .. }) = state.run_by(id) {
+            return Err(RpcError::protocol(
+                ErrorCode::AgentLive,
+                format!("agent session {id} is open in {module}"),
+                None,
+            ));
+        }
         if let Some(other) = state
             .agents
             .iter()
@@ -575,6 +606,11 @@ impl Shared {
         else {
             return;
         };
+        // Resumed inside the terminal while a module has it open: the agent
+        // stays the module's, and the terminal keeps its own link.
+        if state.run_by(&agent_session).is_some() {
+            return;
+        }
         let session = message.session.as_str();
         match event {
             AgentEvent::Started { cwd, source } => {
@@ -643,6 +679,7 @@ impl Shared {
             kind: self.adapter.kind().into(),
             agent_session,
             session: Some(session.to_string()),
+            run_by: None,
             cwd,
             name: None,
             state,
@@ -695,6 +732,34 @@ impl Shared {
             Some(existing) => *existing = tracked,
             None => state.agents.push(tracked),
         }
+    }
+
+    /// Lists `agent`, which a module reported, in place of what was known.
+    fn module_agent(&self, agent: Agent) {
+        let mut state = self.state.lock().unwrap();
+        let known = state
+            .agents
+            .iter_mut()
+            .find(|tracked| tracked.agent.agent_session == agent.agent_session);
+        match known {
+            Some(tracked) => self.change(tracked, |known| *known = agent),
+            None => {
+                self.emit_changed(agent.clone());
+                state.agents.push(Tracked {
+                    agent,
+                    pid: None,
+                    since: Instant::now(),
+                });
+            }
+        }
+    }
+
+    fn module_agent_removed(&self, agent_session: &str) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .agents
+            .retain(|tracked| tracked.agent.agent_session != agent_session);
+        self.emit_removed(agent_session.to_string());
     }
 
     /// Changes the session's own agent; a stray hook for another is dropped.
