@@ -240,6 +240,9 @@ impl Shared {
         let Some(agent_session) = entry.agent_session.clone() else {
             return;
         };
+        if state.run_by(&agent_session).is_some() {
+            return;
+        }
         if let Some(terminal) = state.terminals.get_mut(&session) {
             terminal.candidate = None;
         }
