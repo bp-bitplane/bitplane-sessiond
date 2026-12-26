@@ -321,7 +321,7 @@ async fn an_old_claude_is_refused() {
             .await
             .err();
 
-        let Some(StartError::Failed(message)) = error else {
+        let Some(StartError::TooOld(message)) = error else {
             panic!("{error:?}");
         };
         assert!(message.contains("update Claude Code"), "{message}");
@@ -682,9 +682,12 @@ async fn a_claude_that_never_takes_its_settings_does_not_start() {
 async fn an_approval_of_background_work_does_not_block_a_message() {
     let fake = Fake::new("ask a1 Bash '{\"command\":\"ls\"}'\n");
     let mut run = fake.start().await;
-    run.state(State::Waiting).await;
+    let status = run.state(State::Waiting).await;
+    assert!(!status.in_turn);
 
     assert_eq!(run.claude.send("m1", "go"), Ok(()));
+    let status = run.status(|status| status.in_turn).await;
+    assert_eq!(status.state, State::Waiting);
     run.claude.end().await;
 }
 
