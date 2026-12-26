@@ -11,8 +11,9 @@ use bitplane_protocol::agent::{Agent, AgentState, Tracking};
 use bitplane_protocol::session::SessionId;
 use tokio::sync::Notify;
 
-use super::{LiveAgent, Processes, Shared, State, Terminal, process};
+use super::{LiveAgent, Processes, Shared, State, Terminal};
 use crate::module::AgentLink;
+use crate::process;
 
 /// Probes whenever [`Shared::next_probe`] says so, until the module is gone.
 pub(super) async fn run(shared: Weak<Shared>, wake: Arc<Notify>) {

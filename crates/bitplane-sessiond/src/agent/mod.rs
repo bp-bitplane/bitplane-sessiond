@@ -6,7 +6,6 @@
 pub mod claude;
 pub mod hook;
 mod poll;
-mod process;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -29,6 +28,7 @@ use crate::module::{
     AgentLink, AgentLinkChanged, AgentTurnEnded, Availability, BoxFuture, Bus, Call, Events,
     Launch, LaunchError, Module, ModuleContext,
 };
+use crate::process;
 use crate::session::{SessionClosed, SessionForeground};
 
 /// The env a hook needs to reach the daemon and speak for its session.
